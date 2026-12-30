@@ -45,6 +45,7 @@
 #include "GameFramework/GameStateBase.h"
 #include "Materials/MaterialParameterCollection.h"
 #include "Materials/MaterialParameterCollectionInstance.h"
+#include "CEAssetCachePending.h"
 
 static TAutoConsoleVariable<bool> CVarSunMinAngle(TEXT("ce.Sky.SunMinAngle"), true, TEXT("The world light stays fSunShadowMinAngle degrees up when a plugin or script sets that game setting."));
 static TAutoConsoleVariable<bool> CVarModifierSunlight(TEXT("ce.Sky.ModifierSunlight"), true, TEXT("Image space modifiers' sunlight scale dims the sun (dawn/dusk shadow fades)."));
@@ -806,6 +807,8 @@ void ACEExteriorActor::EndPlay(const EEndPlayReason::Type Reason)
 		}
 	}
 	Loading.Reset();
+	// Loads held back for the game thread to commit (ce.Cache.PendingMaxMB): let them finish.
+	const FCEPendingBudget::FReleaseScope Release;
 	for (FLodLoad& Load : LodLoads)
 	{
 		if (Load.Task.IsValid())
@@ -973,7 +976,7 @@ void ACEExteriorActor::UpdateLod(const FIntPoint& Center)
 		{
 			Normals.Add(LodWaterNoise);
 		}
-		Load.Task = Async(EAsyncExecution::ThreadPool, [Cache, Paths, Normals]() -> TSharedPtr<FCEPreparedAssets>
+		Load.Task = AsyncPool(UCEAssetCache::GetPreparePool(), [Cache, Paths, Normals]() -> TSharedPtr<FCEPreparedAssets>
 		{
 			return Cache->PrepareAssets(Paths, {}, Normals);
 		});
@@ -1313,7 +1316,7 @@ void ACEExteriorActor::RequestTextures(const TArray<FString>& Requested)
 	{
 		const UCEAssetCache* Cache = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetAssetCache();
 		FLodLoad& Load = SkyLoads.AddDefaulted_GetRef();
-		Load.Task = Async(EAsyncExecution::ThreadPool, [Cache, Paths]() -> TSharedPtr<FCEPreparedAssets>
+		Load.Task = AsyncPool(UCEAssetCache::GetPreparePool(), [Cache, Paths]() -> TSharedPtr<FCEPreparedAssets>
 		{
 			return Cache->PrepareAssets({}, Paths, {});
 		});

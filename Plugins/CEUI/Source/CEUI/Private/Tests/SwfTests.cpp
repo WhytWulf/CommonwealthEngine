@@ -308,4 +308,50 @@ bool FCEAs3ForeignTreeTest::RunTest(const FString&)
 	return true;
 }
 
+/**
+ * startDrag(lockCenter, bounds) keeps the dragged object's x/y inside the bounds (a slider thumb rides its track: SAM's
+ * sliders pass a height-0 rectangle at the thumb's y). Without them the thumb followed the mouse anywhere.
+ */
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FCEAs3DragBoundsTest, "CommonwealthEngine.UI.As3.DragBounds",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+bool FCEAs3DragBoundsTest::RunTest(const FString&)
+{
+	using namespace CEUI;
+	using namespace CEUI::As3;
+	FString Error;
+	const TSharedPtr<FSwfMovie> Movie = FSwfMovie::Parse(SwfTests::TestMovie(), Error);
+	if (!TestTrue(FString::Printf(TEXT("parses (%s)"), *Error), Movie.IsValid())) return false;
+	FMoviePlayer Player(Movie, FMoviePlayer::FCallbacks());
+	if (!TestTrue(FString::Printf(TEXT("player starts (%s)"), *Error), Player.Start(Error))) return false;
+	FVm& Vm = Player.GetVm();
+	const FValue Box = Player.GetPath(TEXT("root1.box_mc"));
+	if (!TestTrue(TEXT("box_mc"), Box.IsObject())) return false;
+	FClass* Rect = Vm.FindClass(TEXT("flash.geom.Rectangle"));
+	if (!TestNotNull(TEXT("Rectangle"), Rect)) return false;
+	// Bounds x 100..150 at y 50 (height 0): the box starts at (100, 50).
+	const FValue RectArgs[] = { FValue::Number(100.0), FValue::Number(50.0), FValue::Number(50.0), FValue::Number(0.0) };
+	const FValue Bounds = FValue::Object(Vm.Construct(Rect, RectArgs));
+	Player.MouseMove(FVector2f(110.f, 60.f));
+	const FValue DragArgs[] = { FValue::Bool(false), Bounds };
+	Vm.CallMethod(Box, TEXT("startDrag"), DragArgs);
+	Player.MouseMove(FVector2f(130.f, 200.f));
+	TestEqual(TEXT("follows the mouse along x"), Vm.ToNumber(Vm.Get(Box, TEXT("x"))), 120.0);
+	TestEqual(TEXT("y held by the height-0 bounds"), Vm.ToNumber(Vm.Get(Box, TEXT("y"))), 50.0);
+	Player.MouseMove(FVector2f(900.f, -300.f));
+	TestEqual(TEXT("x stops at the bounds' right"), Vm.ToNumber(Vm.Get(Box, TEXT("x"))), 150.0);
+	TestEqual(TEXT("y still held"), Vm.ToNumber(Vm.Get(Box, TEXT("y"))), 50.0);
+	Player.MouseMove(FVector2f(-500.f, 60.f));
+	TestEqual(TEXT("x stops at the bounds' left"), Vm.ToNumber(Vm.Get(Box, TEXT("x"))), 100.0);
+	Vm.CallMethod(Box, TEXT("stopDrag"), TArrayView<const FValue>());
+	// Without bounds: anywhere.
+	const FValue Free[] = { FValue::Bool(false) };
+	Vm.CallMethod(Box, TEXT("startDrag"), Free);
+	Player.MouseMove(FVector2f(-490.f, 160.f));
+	TestEqual(TEXT("unbounded x"), Vm.ToNumber(Vm.Get(Box, TEXT("x"))), 110.0);
+	TestEqual(TEXT("unbounded y"), Vm.ToNumber(Vm.Get(Box, TEXT("y"))), 150.0);
+	Vm.CallMethod(Box, TEXT("stopDrag"), TArrayView<const FValue>());
+	if (Vm.HasError()) AddError(Vm.TakeError().Message);
+	return true;
+}
+
 #endif

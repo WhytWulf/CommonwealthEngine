@@ -6,6 +6,9 @@
 #include "CEWorld/CEWorldLog.h"
 #include "CETextureStreaming.h"
 #include "CEMipGen.h"
+#include "CEAssetCachePending.h"
+#include "Misc/QueuedThreadPool.h"
+#include "Misc/CoreDelegates.h"
 #include "CEData/DdsFile.h"
 #include "CEData/MaterialFile.h"
 #include "CEData/NifFile.h"
@@ -161,6 +164,8 @@ static TAutoConsoleVariable<int32> CVarVertexAlphaCut(TEXT("ce.Render.VertexAlph
 // Registered with the module (not on first use) so the Settings menu's texture quality finds it before any texture loads.
 static TAutoConsoleVariable<int32> CVarTextureMaxSize(TEXT("ce.Texture.MaxSize"), 2048,
 	TEXT("Largest texture side kept (smaller mips are used above it); lower it on cards with little video memory. Applies to textures loaded from then on."));
+static TAutoConsoleVariable<int32> CVarCharacterMaxSize(TEXT("ce.Texture.CharacterMaxSize"), 4096,
+	TEXT("Largest side kept for people's textures (textures/actors/character/: skin, faces, hair, eyes) while ce.Texture.MaxSize is 2048 or more. They stream like the rest (and are kept ahead of the world's when video memory is short), so the extra size costs only when seen up close. 0: as ce.Texture.MaxSize. For textures loaded from then on."));
 static TAutoConsoleVariable<bool> CVarGenerateMips(TEXT("ce.Texture.GenerateMips"), true,
 	TEXT("Textures shipped with only their full size get a mip chain when loaded (so they stream and don't shimmer far off). For textures loaded after."));
 static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"), true,
@@ -260,13 +265,10 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 
 	struct FPreparedTexture
 	{
-		FString Path;
-		ETextureRole Role = ETextureRole::Color;
-		FDdsImage Image;
-		FString Error;
-		bool bMissing = false;
-		/** Shipped without mips and read on the game thread: the chain is made on a worker after the texture is up. */
-		bool bMipsLater = false;
+		/** Shared with the other loads prepared at the same time that want the same file (one decode, held once). */
+		TSharedPtr<CEAssetCacheDetail::FDecodedTexture, ESPMode::ThreadSafe> D;
+		/** This load decodes it; the others wait for it before their prepare returns. */
+		bool bDecodes = false;
 	};
 
 	EPixelFormat ToPixelFormat(EDdsFormat Format)
@@ -343,7 +345,14 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 		return Platform.Mips.Num() > 1 && FMath::IsPowerOfTwo(Platform.SizeX) && FMath::IsPowerOfTwo(Platform.SizeY);
 	}
 
-	UTexture2D* CreateTexture(UObject* Outer, const FDdsImage& Image, ETextureRole Role, int32 MaxSize, int64& OutBytes, UCETextureMipProviderFactory* Stream = nullptr)
+	/** People's textures (bodies, faces and their tints, hair, eyes): the game keeps them all under this folder. */
+	bool IsCharacterTexture(const FString& Path)
+	{
+		return Path.StartsWith(TEXT("textures/actors/character/"), ESearchCase::IgnoreCase);
+	}
+
+	UTexture2D* CreateTexture(UObject* Outer, const FDdsImage& Image, ETextureRole Role, int32 MaxSize, int64& OutBytes, UCETextureMipProviderFactory* Stream = nullptr,
+		bool bCharacter = false)
 	{
 		FTexturePlatformData* Platform = BuildTexturePlatformData(Image, MaxSize, OutBytes);
 		if (!Platform)
@@ -356,7 +365,13 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 		Texture->NeverStream = true;
 		Texture->SRGB = Role == ETextureRole::Color;
 		Texture->CompressionSettings = Role == ETextureRole::Normal ? TC_Normalmap : (Role == ETextureRole::Linear ? TC_Masks : TC_Default);
-		Texture->LODGroup = TEXTUREGROUP_World;
+		// People's textures in Unreal's character groups: the streamer loads them first and, when the pool is short,
+		// takes mips from the world's before theirs (a face is looked at from close up; the pool ran 1-2 GB short at
+		// 3440x1440 and the player's skin was drawn a mip down). The groups' size and filter settings are the world's.
+		Texture->LODGroup = !bCharacter ? TEXTUREGROUP_World
+			: Role == ETextureRole::Normal ? TEXTUREGROUP_CharacterNormalMap
+			: Role == ETextureRole::Linear ? TEXTUREGROUP_CharacterSpecular
+			: TEXTUREGROUP_Character;
 		if (Stream && CanStream(*Platform))
 		{
 			CETextureStreaming::MakeStreamable(*Texture, *Stream);
@@ -638,13 +653,121 @@ static TAutoConsoleVariable<bool> CVarSwitchedGlow(TEXT("ce.Render.SwitchedGlow"
 	}
 }
 
+namespace CEAssetCacheDetail
+{
+	/** A texture file read and decoded for the loads that want it, until one of them commits it. */
+	struct FDecodedTexture
+	{
+		FString Path;
+		ETextureRole Role = ETextureRole::Color;
+		FDdsImage Image;
+		FString Error;
+		bool bMissing = false;
+		/** Shipped without mips and read on the game thread: the chain is made on a worker after the texture is up. */
+		bool bMipsLater = false;
+		/** Decoded: the fields above are final. */
+		std::atomic<bool> bReady{false};
+		/** A commit has had it: the image is gone (a later commit that still needs the texture reads it again). */
+		std::atomic<bool> bCommitted{false};
+		TSharedPtr<FCEPendingBudget, ESPMode::ThreadSafe> Budget;
+		int64 HeldBytes = 0;
+
+		/** Counts the decoded image as pending. */
+		void Hold()
+		{
+			HeldBytes = Image.Data.Num();
+			if (Budget && HeldBytes) Budget->Add(HeldBytes);
+		}
+		void Free()
+		{
+			Image = FDdsImage();
+			if (Budget && HeldBytes) Budget->Remove(HeldBytes);
+			HeldBytes = 0;
+		}
+		~FDecodedTexture() { Free(); }
+	};
+
+	/** A mesh parsed for the loads that want it (one parse for loads prepared at the same time). */
+	struct FSharedMesh
+	{
+		FParsedMesh M;
+		TArray<FSurface> Surfaces;
+		/** Per particle system. */
+		TArray<FSurface> ParticleSurfaces;
+		/** The textures its surfaces use (before the known ones are left out), for the loads that share it. */
+		TArray<TPair<FString, ETextureRole>> Wanted;
+		/** Parsed: the fields above are final. */
+		std::atomic<bool> bReady{false};
+	};
+
+	/** Pending bytes a load holds (its parsed meshes, an estimate) until it's committed or dropped. */
+	struct FPendingHold
+	{
+		FPendingHold(TSharedRef<FCEPendingBudget, ESPMode::ThreadSafe> InBudget, int64 InBytes) : Budget(InBudget), Bytes(InBytes) { Budget->Add(Bytes); }
+		~FPendingHold() { Budget->Remove(Bytes); }
+		TSharedRef<FCEPendingBudget, ESPMode::ThreadSafe> Budget;
+		int64 Bytes = 0;
+	};
+
+	/** Rough memory of a parsed mesh and its mesh descriptions. */
+	int64 EstimateMeshBytes(const FParsedMesh& M)
+	{
+		int64 Bytes = 0;
+		for (const FNifShape& Shape : M.Nif.Shapes)
+		{
+			Bytes += int64(Shape.Positions.Num()) * (36 + 80) + int64(Shape.Indices.Num()) * (4 + 14)
+				+ int64(Shape.Skin.Num() + Shape.BoneWeights.Num()) * 32;
+		}
+		return Bytes;
+	}
+
+	/** Reads and decodes a texture (and makes its mips when it has none). */
+	void DecodeTexture(const FDataVfs& Vfs, FDecodedTexture& T, bool bGameThread)
+	{
+		TArray64<uint8> Bytes;
+		if (!Vfs.ReadFile(T.Path, Bytes, T.Error))
+		{
+			T.bMissing = true;
+			return;
+		}
+		if (CEData::ReadDds(MoveTemp(Bytes), T.Image, T.Error) && T.Image.Mips.Num() == 1 && T.Role != ETextureRole::Cube
+			&& CVarGenerateMips.GetValueOnAnyThread())
+		{
+			const int32 W = T.Image.Width, H = T.Image.Height;
+			// Loads the game thread waits for (bodies, weapons) leave big mip chains to a worker: a 4K BC7 takes ~0.3 s to encode.
+			if (bGameThread && int64(W) * H > 512 * 512)
+			{
+				T.bMipsLater = true;
+				return;
+			}
+			const double MipStart = FPlatformTime::Seconds();
+			FString Why;
+			if (CEMipGen::GenerateMips(T.Image, T.Role == ETextureRole::Color, &Why))
+			{
+				UE_LOG(LogCEWorld, Log, TEXT("Mips generated for %s (%dx%d, %d levels, %.0f ms: %s)"), *T.Path, W, H, T.Image.Mips.Num(),
+					(FPlatformTime::Seconds() - MipStart) * 1000.0, *Why);
+			}
+			else
+			{
+				UE_LOG(LogCEWorld, Verbose, TEXT("No mips generated for %s (%dx%d): %s"), *T.Path, W, H, *Why);
+			}
+		}
+	}
+}
+using CEAssetCacheDetail::FDecodedTexture;
+
+static TAutoConsoleVariable<int32> CVarPendingMaxMB(TEXT("ce.Cache.PendingMaxMB"), 2048,
+	TEXT("Most memory (MB) loads may hold decoded but not yet made into Unreal objects (textures, meshes) while the game thread is busy: past it, workers wait before preparing more until the game thread catches up. 0: no cap."));
+static TAutoConsoleVariable<float> CVarPendingMaxWait(TEXT("ce.Cache.PendingMaxWaitSeconds"), 30.f,
+	TEXT("Longest a load's worker waits under ce.Cache.PendingMaxMB before going on anyway."));
+
 /** Parsed files waiting to become Unreal objects; see UCEAssetCache::PrepareAssets. */
 struct FCEPreparedAssets
 {
-	TArray<FParsedMesh> Meshes;
-	TArray<TArray<FSurface>> Surfaces;
-	/** Per mesh, per particle system. */
-	TArray<TArray<FSurface>> ParticleSurfaces;
+	/** The parsed meshes' pending bytes (an estimate), let go once committed. */
+	TSharedPtr<CEAssetCacheDetail::FPendingHold, ESPMode::ThreadSafe> MeshHold;
+	/** Its meshes: parsed by this load, or shared with another prepared at the same time. */
+	TArray<TSharedPtr<CEAssetCacheDetail::FSharedMesh, ESPMode::ThreadSafe>> Meshes;
 	TArray<FPreparedTexture> Textures;
 	int32 MeshesRequested = 0;
 	int32 MaterialFilesMissing = 0;
@@ -665,6 +788,68 @@ void UCEAssetCache::MarkKnown(const FString& Path)
 {
 	FWriteScopeLock Lock(KnownLock);
 	Known.Add(Path);
+}
+
+UCEAssetCache::UCEAssetCache()
+	: Pending(MakeShared<FCEPendingBudget, ESPMode::ThreadSafe>())
+	, TexturesInFlight(MakeShared<TCEInFlight<FDecodedTexture>, ESPMode::ThreadSafe>())
+	, MeshesInFlight(MakeShared<TCEInFlight<CEAssetCacheDetail::FSharedMesh>, ESPMode::ThreadSafe>())
+{
+}
+
+FQueuedThreadPool& UCEAssetCache::GetPreparePool()
+{
+	static FQueuedThreadPool* Pool = []
+	{
+		if (!FPlatformProcess::SupportsMultithreading()) return GThreadPool;
+		FQueuedThreadPool* Made = FQueuedThreadPool::Allocate();
+		// As many as GThreadPool runs at once; a megabyte of stack each, as the editor's pool threads have. Below normal:
+		// the game thread's own loads (bodies, weapons) and the task graph (where a prepare's parallel work runs) go first.
+		Made->Create(FMath::Max(2, FPlatformMisc::NumberOfWorkerThreadsToSpawn()), 1024 * 1024, TPri_BelowNormal, TEXT("CEAssetPrepare"));
+		FCoreDelegates::OnExit.AddLambda([Made] { Made->Destroy(); });
+		return Made;
+	}();
+	return *Pool;
+}
+
+void UCEAssetCache::WaitForPendingRoom() const
+{
+	const int64 Cap = int64(FMath::Max(0, CVarPendingMaxMB.GetValueOnAnyThread())) << 20;
+	if (Cap <= 0 || Pending->GetHeld() <= Cap)
+	{
+		return;
+	}
+	if (!bPendingGateLogged.exchange(true))
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Pending assets over ce.Cache.PendingMaxMB (%.0f of %d MB): loads wait for the game thread to commit before preparing more"),
+			Pending->GetHeld() / 1048576.0, CVarPendingMaxMB.GetValueOnAnyThread());
+	}
+	const double Start = FPlatformTime::Seconds();
+	const FCEPendingBudget::EWait Result = Pending->WaitForRoom(Cap, FMath::Max(0.f, CVarPendingMaxWait.GetValueOnAnyThread()));
+	Pending->CountWait(FPlatformTime::Seconds() - Start);
+	if (Result == FCEPendingBudget::EWait::TimedOut)
+	{
+		UE_LOG(LogCEWorld, Warning, TEXT("Pending assets still over ce.Cache.PendingMaxMB after %.0f s (%.0f MB held): a load goes on anyway"),
+			FPlatformTime::Seconds() - Start, Pending->GetHeld() / 1048576.0);
+	}
+}
+
+void UCEAssetCache::LogPendingBurst()
+{
+	const FCEPendingBudget::FBurst B = Pending->TakeBurst();
+	bPendingGateLogged = false;
+	if (B.Decoded + B.Shared + B.MeshDuplicates == 0)
+	{
+		return;
+	}
+	// Loud for the big bursts (a save's load, a fast trip across cells); a body or a weapon on its own is Verbose.
+	if (B.PeakBytes < (256ll << 20) && B.Waits == 0)
+	{
+		UE_LOG(LogCEWorld, Verbose, TEXT("Loads committed: peak %.0f MB pending; %d textures decoded, %d shared"), B.PeakBytes / 1048576.0, B.Decoded, B.Shared);
+		return;
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Loads committed: peak %.0f MB held prepared but uncommitted; %d textures decoded, %d decodes shared by loads prepared together; %d meshes also parsed by another load; gate waits %d (%.1f s)"),
+		B.PeakBytes / 1048576.0, B.Decoded, B.Shared, B.MeshDuplicates, B.Waits, B.WaitSeconds);
 }
 
 void UCEAssetCache::Initialize(TSharedRef<const FCEGameData> InGameData)
@@ -1102,16 +1287,38 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 {
 	check(GameData.IsValid());
 	const FDataVfs& Vfs = GameData->GetVfs();
+	// Workers hold back while too much is prepared and waiting for the game thread (it makes room by committing).
+	const bool bGameThread = IsInGameThread();
+	if (!bGameThread) WaitForPendingRoom();
 	TSharedRef<FCEPreparedAssets> P = MakeShared<FCEPreparedAssets>();
-	TArray<FParsedMesh>& Parsed = P->Meshes;
+	// The meshes this load parses (handed to their shared entries once done), and those another load is parsing. The
+	// game thread neither shares nor waits (and its actor loads parse more: ActorRequests).
+	using CEAssetCacheDetail::FSharedMesh;
+	TArray<FParsedMesh> Parsed;
+	TArray<FSharedMesh*> Owned;
+	TArray<FSharedMesh*> Borrowed;
 	for (const FString& Path : TSet<FString>(MeshPaths))
 	{
 		if (!IsKnown(Path))
 		{
-			Parsed.AddDefaulted_GetRef().Path = Path;
+			bool bFirst = true;
+			auto Make = [] { return MakeShared<FSharedMesh, ESPMode::ThreadSafe>(); };
+			TSharedPtr<FSharedMesh, ESPMode::ThreadSafe> Shared = bGameThread ? TSharedPtr<FSharedMesh, ESPMode::ThreadSafe>(Make())
+				: TSharedPtr<FSharedMesh, ESPMode::ThreadSafe>(MeshesInFlight->FindOrAdd(Path, bFirst, Make));
+			P->Meshes.Add(Shared);
+			if (bFirst)
+			{
+				Parsed.AddDefaulted_GetRef().Path = Path;
+				Owned.Add(Shared.Get());
+			}
+			else
+			{
+				Borrowed.Add(Shared.Get());
+				Pending->CountMeshDuplicate();
+			}
 		}
 	}
-	P->MeshesRequested = Parsed.Num();
+	P->MeshesRequested = P->Meshes.Num();
 	const double Start = FPlatformTime::Seconds();
 
 	// 1. Meshes.
@@ -1199,25 +1406,32 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 
 	// 3. Surfaces and their textures.
 	TMap<FString, ETextureRole> TextureRoles;
+	TArray<TArray<TPair<FString, ETextureRole>>> Wanted;
+	Wanted.SetNum(Parsed.Num());
+	int32 WantedBy = INDEX_NONE;
 	auto WantTexture = [&](const FString& Path, ETextureRole Role)
 	{
-		if (!Path.IsEmpty() && !IsKnown(Path))
+		if (Path.IsEmpty()) return;
+		if (Wanted.IsValidIndex(WantedBy)) Wanted[WantedBy].Emplace(Path, Role);
+		if (!IsKnown(Path))
 		{
 			TextureRoles.Add(Path, Role);
 		}
 	};
-	TArray<TArray<FSurface>>& Surfaces = P->Surfaces;
+	TArray<TArray<FSurface>> Surfaces;
+	TArray<TArray<FSurface>> ParticleSurfaces;
 	Surfaces.SetNum(Parsed.Num());
-	P->ParticleSurfaces.SetNum(Parsed.Num());
+	ParticleSurfaces.SetNum(Parsed.Num());
 	for (int32 m = 0; m < Parsed.Num(); ++m)
 	{
+		WantedBy = m;
 		// Particles: effect surfaces drawn on camera-facing cards (two-sided: the cards may be seen from behind).
 		for (const FNifParticleSystem& System : Parsed[m].Nif.Particles)
 		{
 			const TSharedPtr<FEffectMaterialFile>* File = EffectFiles.Find(System.Shader.MaterialPath);
 			FSurface Surface = System.Shader.bEffect ? ResolveEffect(System.Shader, File && File->IsValid() ? File->Get() : nullptr) : FSurface();
 			Surface.bTwoSided = true;
-			P->ParticleSurfaces[m].Add(Surface);
+			ParticleSurfaces[m].Add(Surface);
 			WantTexture(Surface.Diffuse, ETextureRole::Color);
 			WantTexture(Surface.Normal, ETextureRole::Normal);
 			WantTexture(Surface.EnvMap, ETextureRole::Cube);
@@ -1261,6 +1475,7 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 			WantTexture(Surface.Wrinkles, ETextureRole::Normal);
 		}
 	}
+	WantedBy = INDEX_NONE;
 	for (const FString& Path : ColorTextures) WantTexture(Path, ETextureRole::Color);
 	for (const FString& Path : NormalTextures) WantTexture(Path, ETextureRole::Normal);
 	for (const FString& Path : LinearTextures) WantTexture(Path, ETextureRole::Linear);
@@ -1298,7 +1513,7 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 			M.bWindMesh = false;
 			continue;
 		}
-		TArray<FSurface>& MeshSurfaces = P->Surfaces[i];
+		TArray<FSurface>& MeshSurfaces = Surfaces[i];
 		for (int32 s = 0; s < MeshSurfaces.Num() && s < M.Nif.Shapes.Num(); ++s)
 		{
 			FSurface& Sf = MeshSurfaces[s];
@@ -1316,7 +1531,7 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 	{
 		if (Parsed[i].Path.StartsWith(TEXT("meshes/terrain/")))
 		{
-			for (FSurface& Surface : P->Surfaces[i])
+			for (FSurface& Surface : Surfaces[i])
 			{
 				Surface.bLod = true;
 				// A chunk's only effect shape is its water.
@@ -1340,58 +1555,86 @@ TSharedRef<FCEPreparedAssets> UCEAssetCache::PrepareAssets(const TArray<FString>
 		M.Groups.SetNum(1 + M.Nif.Parts.Num());
 		for (int32 g = 0; g < M.Groups.Num(); ++g)
 		{
-			PrepareGroup(M, P->Surfaces[i], g - 1, M.Groups[g]);
+			PrepareGroup(M, Surfaces[i], g - 1, M.Groups[g]);
 		}
 		if (M.Nif.Parts.Num() > 0 && M.Nif.Shapes.ContainsByPredicate([](const FNifShape& S) { return S.Skin.Num() > 0; }))
 		{
-			PrepareGroup(M, P->Surfaces[i], INDEX_NONE, M.Groups.AddDefaulted_GetRef(), true);
+			PrepareGroup(M, Surfaces[i], INDEX_NONE, M.Groups.AddDefaulted_GetRef(), true);
 		}
 		if (CVarSwitchedGlow.GetValueOnAnyThread() && M.Nif.Shapes.ContainsByPredicate([](const FNifShape& S) { return IsSwitchedGlow(S); }))
 		{
-			PrepareGroup(M, P->Surfaces[i], INDEX_NONE, M.Glow.Emplace(), false, true);
+			PrepareGroup(M, Surfaces[i], INDEX_NONE, M.Glow.Emplace(), false, true);
 		}
 	});
 
-	// 5. Textures: read and decode.
+	{
+		int64 MeshBytes = 0;
+		for (const FParsedMesh& M : Parsed) MeshBytes += CEAssetCacheDetail::EstimateMeshBytes(M);
+		if (MeshBytes > 0) P->MeshHold = MakeShared<CEAssetCacheDetail::FPendingHold, ESPMode::ThreadSafe>(Pending.ToSharedRef(), MeshBytes);
+	}
+	// Hand this load's meshes over (loads sharing them wait for that), then take the textures of those another parsed.
+	for (int32 i = 0; i < Owned.Num(); ++i)
+	{
+		FSharedMesh& Shared = *Owned[i];
+		Shared.M = MoveTemp(Parsed[i]);
+		Shared.Surfaces = MoveTemp(Surfaces[i]);
+		Shared.ParticleSurfaces = MoveTemp(ParticleSurfaces[i]);
+		Shared.Wanted = MoveTemp(Wanted[i]);
+		Shared.bReady = true;
+	}
+	for (const FSharedMesh* Shared : Borrowed)
+	{
+		while (!Shared->bReady) FPlatformProcess::SleepNoStats(0.001f);
+		for (const TPair<FString, ETextureRole>& W : Shared->Wanted) WantTexture(W.Key, W.Value);
+	}
+
+	// 5. Textures: read and decode. Loads prepared at the same time share one decode per file (held once, handed to
+	// whichever commits first); the game thread takes only finished ones, and decodes the rest itself.
+	if (!bGameThread && TextureRoles.Num() > 0) WaitForPendingRoom();
+	TArray<int32> Decodes;
 	for (const TPair<FString, ETextureRole>& Pair : TextureRoles)
 	{
 		FPreparedTexture& T = P->Textures.AddDefaulted_GetRef();
-		T.Path = Pair.Key;
-		T.Role = Pair.Value;
+		auto Make = [&]()
+		{
+			TSharedRef<FDecodedTexture, ESPMode::ThreadSafe> D = MakeShared<FDecodedTexture, ESPMode::ThreadSafe>();
+			D->Path = Pair.Key;
+			D->Role = Pair.Value;
+			D->Budget = Pending;
+			return D;
+		};
+		if (bGameThread)
+		{
+			const TSharedPtr<FDecodedTexture, ESPMode::ThreadSafe> Found = TexturesInFlight->Find(Pair.Key);
+			T.bDecodes = !(Found && Found->bReady && !Found->bCommitted);
+			T.D = T.bDecodes ? TSharedPtr<FDecodedTexture, ESPMode::ThreadSafe>(Make()) : Found;
+		}
+		else
+		{
+			T.D = TexturesInFlight->FindOrAdd(Pair.Key, T.bDecodes, Make);
+		}
+		if (T.bDecodes)
+		{
+			Decodes.Add(P->Textures.Num() - 1);
+		}
+		else
+		{
+			Pending->CountShared();
+		}
 	}
-	// Loads the game thread waits for (bodies, weapons) leave big mip chains to a worker: a 4K BC7 takes ~0.3 s to encode.
-	const bool bGameThread = IsInGameThread();
-	ParallelFor(P->Textures.Num(), [&](int32 i)
+	ParallelFor(Decodes.Num(), [&](int32 k)
 	{
-		FPreparedTexture& T = P->Textures[i];
-		TArray64<uint8> Bytes;
-		if (!Vfs.ReadFile(T.Path, Bytes, T.Error))
-		{
-			T.bMissing = true;
-			return;
-		}
-		if (CEData::ReadDds(MoveTemp(Bytes), T.Image, T.Error) && T.Image.Mips.Num() == 1 && T.Role != ETextureRole::Cube
-			&& CVarGenerateMips.GetValueOnAnyThread())
-		{
-			const int32 W = T.Image.Width, H = T.Image.Height;
-			if (bGameThread && int64(W) * H > 512 * 512)
-			{
-				T.bMipsLater = true;
-				return;
-			}
-			const double MipStart = FPlatformTime::Seconds();
-			FString Why;
-			if (CEMipGen::GenerateMips(T.Image, T.Role == ETextureRole::Color, &Why))
-			{
-				UE_LOG(LogCEWorld, Log, TEXT("Mips generated for %s (%dx%d, %d levels, %.0f ms: %s)"), *T.Path, W, H, T.Image.Mips.Num(),
-					(FPlatformTime::Seconds() - MipStart) * 1000.0, *Why);
-			}
-			else
-			{
-				UE_LOG(LogCEWorld, Verbose, TEXT("No mips generated for %s (%dx%d): %s"), *T.Path, W, H, *Why);
-			}
-		}
+		FDecodedTexture& D = *P->Textures[Decodes[k]].D;
+		CEAssetCacheDetail::DecodeTexture(Vfs, D, bGameThread);
+		D.Hold();
+		D.bReady = true;
 	});
+	Pending->CountDecoded(Decodes.Num());
+	// The decodes other loads are doing for this one: finished before it's handed over.
+	for (const FPreparedTexture& T : P->Textures)
+	{
+		while (!T.D->bReady) FPlatformProcess::SleepNoStats(0.001f);
+	}
 	P->ParseSeconds = FPlatformTime::Seconds() - Start;
 	return P;
 }
@@ -1444,14 +1687,32 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		{
 			return false;
 		}
-		FPreparedTexture& T = P.Textures[P.NextTexture];
-		MarkKnown(T.Path);
-		if (Textures.Contains(T.Path) || CubeTextures.Contains(T.Path) || FailedTextures.Contains(T.Path))
+		FDecodedTexture& Shared = *P.Textures[P.NextTexture].D;
+		MarkKnown(Shared.Path);
+		TexturesInFlight->Remove(Shared.Path, &Shared);
+		if (Textures.Contains(Shared.Path) || CubeTextures.Contains(Shared.Path) || FailedTextures.Contains(Shared.Path))
 		{
+			Shared.bCommitted = true;
+			Shared.Free();
 			continue;
 		}
+		// Shared with a load committed earlier, and let go of since (cache trim): read again.
+		TSharedPtr<FDecodedTexture, ESPMode::ThreadSafe> Again;
+		if (Shared.bCommitted)
+		{
+			Again = MakeShared<FDecodedTexture, ESPMode::ThreadSafe>();
+			Again->Path = Shared.Path;
+			Again->Role = Shared.Role;
+			CEAssetCacheDetail::DecodeTexture(GameData->GetVfs(), *Again, true);
+		}
+		FDecodedTexture& T = Again ? *Again : Shared;
+		Shared.bCommitted = true;
+		ON_SCOPE_EXIT { T.Free(); Shared.Free(); }; // the file bytes
 		const int32 MaxSizeSetting = CVarTextureMaxSize.GetValueOnGameThread();
 		int32 MaxSize = FMath::Clamp(MaxSizeSetting > 0 ? MaxSizeSetting : MaxTextureSize, 256, 8192);
+		// People's textures keep more (a 4K body or face drawn at 2048 looked soft up close), except at low quality.
+		const bool bCharacter = T.Role != ETextureRole::Cube && IsCharacterTexture(T.Path);
+		if (bCharacter && MaxSize >= 2048) MaxSize = FMath::Clamp(FMath::Max(MaxSize, CVarCharacterMaxSize.GetValueOnGameThread()), 256, 8192);
 		// Over the video memory budget: smaller mips (a quarter of the memory a step), rather than running the card out
 		// of memory (textures then come out black or blank: the player's skin after the vault, Save 0028).
 		const int64 Budget = GetTextureBudget();
@@ -1483,7 +1744,6 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			{
 				// A flat texture named as an environment map (the game's eye "cube map" is one): no shine, no complaint.
 				FailedTextures.Add(T.Path);
-				T.Image = FDdsImage();
 				continue;
 			}
 			else if (T.Error.IsEmpty())
@@ -1493,7 +1753,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		}
 		else if (T.Image.Mips.Num() > 0)
 		{
-			if (UTexture2D* Flat = CreateTexture(this, T.Image, T.Role, MaxSize, Stats.TextureBytes, bStream ? MipProviderFactory.Get() : nullptr))
+			if (UTexture2D* Flat = CreateTexture(this, T.Image, T.Role, MaxSize, Stats.TextureBytes, bStream ? MipProviderFactory.Get() : nullptr, bCharacter))
 			{
 				Textures.Add(T.Path, Flat);
 				LiveTextureBytes += Flat->CalcTextureMemorySizeEnum(TMC_ResidentMips);
@@ -1505,7 +1765,6 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 				}
 			}
 		}
-		T.Image = FDdsImage(); // free the file bytes
 		if (Texture)
 		{
 			++Stats.Textures;
@@ -1525,16 +1784,17 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		}
 	}
 
-	TArray<FParsedMesh>& Parsed = P.Meshes;
 	auto GetMaterial = [&](const FSurface& Surface) -> UMaterialInterface* { return MakeSurfaceMaterial(Surface, Stats); };
 
-	for (; P.NextMesh < Parsed.Num(); ++P.NextMesh)
+	for (; P.NextMesh < P.Meshes.Num(); ++P.NextMesh)
 	{
 		if (FPlatformTime::Seconds() > Deadline)
 		{
 			return false;
 		}
 		const int32 m = P.NextMesh;
+		CEAssetCacheDetail::FSharedMesh& Shared = *P.Meshes[m];
+		FParsedMesh& M = Shared.M;
 		const double MeshStart = FPlatformTime::Seconds();
 		const double CollisionBefore = Stats.CollisionSeconds;
 		ON_SCOPE_EXIT
@@ -1542,13 +1802,13 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			const double Ms = (FPlatformTime::Seconds() - MeshStart) * 1000.0;
 			if (Ms > 20.0)
 			{
-				UE_LOG(LogCEWorld, Verbose, TEXT("Slow mesh build: %s %.0f ms (collision %.0f ms), %d shapes"), *Parsed[m].Path, Ms,
-					(Stats.CollisionSeconds - CollisionBefore) * 1000.0, Parsed[m].Nif.Shapes.Num());
+				UE_LOG(LogCEWorld, Verbose, TEXT("Slow mesh build: %s %.0f ms (collision %.0f ms), %d shapes"), *M.Path, Ms,
+					(Stats.CollisionSeconds - CollisionBefore) * 1000.0, M.Nif.Shapes.Num());
 			}
 		};
 
-		FParsedMesh& M = Parsed[m];
 		MarkKnown(M.Path);
+		MeshesInFlight->Remove(M.Path, &Shared);
 		if (M.bOk && ActorRequests.Contains(M.Path) && !ActorModels.Contains(M.Path))
 		{
 			// An actor model or skeleton: nodes, and the mesh-space shapes with their bone weights.
@@ -1580,7 +1840,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 					if (s == INDEX_NONE) continue;
 					FCEActorSection& Section = Actor->Sections.AddDefaulted_GetRef();
 					Section.ShapeVertices = M.Nif.Shapes[s].Positions.Num();
-					Section.Material = GetMaterial(P.Surfaces[m][s]);
+					Section.Material = GetMaterial(Shared.Surfaces[s]);
 					Section.Shape = M.Nif.Shapes[s].Name;
 					if (Section.Material) ActorMaterials.AddUnique(Section.Material);
 					TMap<FVertexInstanceID, int32> Local;
@@ -1638,8 +1898,8 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			TArray<FStaticMaterial> StaticMaterials;
 			for (const int32 s : G.Shapes)
 			{
-				const FName Slot = SlotName(P.Surfaces[m][s], s);
-				StaticMaterials.Add(FStaticMaterial(GetMaterial(P.Surfaces[m][s]), Slot));
+				const FName Slot = SlotName(Shared.Surfaces[s], s);
+				StaticMaterials.Add(FStaticMaterial(GetMaterial(Shared.Surfaces[s]), Slot));
 			}
 			if (G.bPlaceholder)
 			{
@@ -1859,7 +2119,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 					++Slot;
 					if (s == INDEX_NONE) continue;
 					FCESkinnedSection& Section = Model.Skinned.AddDefaulted_GetRef();
-					Section.Material = GetMaterial(P.Surfaces[m][s]);
+					Section.Material = GetMaterial(Shared.Surfaces[s]);
 					if (Section.Material) SkinnedMaterials.AddUnique(Section.Material);
 					TMap<FVertexInstanceID, int32> Local;
 					for (const FTriangleID Triangle : D.GetPolygonGroupTriangles(Group))
@@ -1892,7 +2152,7 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 			Particles->Systems = M.Nif.Particles;
 			for (int32 i = 0; i < Particles->Systems.Num(); ++i)
 			{
-				const FSurface& Surface = P.ParticleSurfaces[m][i];
+				const FSurface& Surface = Shared.ParticleSurfaces[i];
 				UMaterialInterface* Material = Surface.bEffect && !Surface.Diffuse.IsEmpty() && !Surface.bHidden ? GetMaterial(Surface) : nullptr;
 				if (Material) ParticleMaterials.AddUnique(Material);
 				Particles->Materials.Add(Material);
@@ -1920,6 +2180,9 @@ bool UCEAssetCache::CommitAssets(FCEPreparedAssets& P, FCEAssetLoadStats& Stats,
 		}
 		++Stats.MeshesBuilt;
 		}
+	// Everything is an Unreal object now: the parsed meshes go with the load, no longer pending.
+	P.MeshHold.Reset();
+	if (Pending->GetHeld() <= 0) LogPendingBurst();
 	// Placing before the collision is cooked would leave the cell's objects without it.
 	return CookingCount == 0;
 }
@@ -2243,32 +2506,85 @@ UTextureRenderTarget2D* UCEAssetCache::BakeFaceTint(UObject* WorldContext, UText
 		else if (!T) UE_LOG(LogCEWorld, Verbose, TEXT("Face tint: %s missing"), *L.Texture);
 	}
 	if (Draw.IsEmpty()) return nullptr;
-	auto MakeTarget = [this, Size]
+	// The bake is drawn from the mips its textures have in video memory then: a streamed texture starts at its smallest
+	// (64x64) and grows as the streamer gets to it, so the player's face, baked as the game loaded, kept that blur for
+	// good. Textures not wholly in memory are asked for in full and the face is drawn again once they are there
+	// (UpdateFaceTints; waiting for them here held the game up for seconds behind the mip generation).
+	TArray<FCETintLayer> Layered;
+	TArray<UTexture2D*> LayerTextures;
+	for (const TPair<const FCETintLayer*, UTexture2D*>& D : Draw)
 	{
-		UTextureRenderTarget2D* T = NewObject<UTextureRenderTarget2D>(this);
-		T->RenderTargetFormat = RTF_RGBA8_SRGB;
-		T->TargetGamma = 1.f; // the target encodes sRGB itself; the canvas mustn't add display gamma on top
-		T->bAutoGenerateMips = true;
-		T->ClearColor = FLinearColor::Black;
-		T->InitAutoFormat(Size, Size);
-		T->UpdateResourceImmediate(true);
-		return T;
+		Layered.Add(*D.Key);
+		LayerTextures.Add(D.Value);
+	}
+	UTextureRenderTarget2D* Out = NewObject<UTextureRenderTarget2D>(this);
+	Out->RenderTargetFormat = RTF_RGBA8_SRGB;
+	Out->TargetGamma = 1.f; // the target encodes sRGB itself; the canvas mustn't add display gamma on top
+	Out->bAutoGenerateMips = true;
+	Out->ClearColor = FLinearColor::Black;
+	Out->InitAutoFormat(Size, Size);
+	Out->UpdateResourceImmediate(true);
+	DrawFaceTint(WorldContext, *Out, *Face, Layered, LayerTextures);
+
+	int32 Short = 0;
+	auto AskWhole = [&Short](UTexture* T)
+	{
+		UTexture2D* T2 = Cast<UTexture2D>(T);
+		if (!T2 || !T2->IsStreamable() || T2->GetNumResidentMips() >= T2->GetNumMips()) return;
+		T2->SetForceMipLevelsToBeResident(30.f);
+		++Short;
 	};
-	UTextureRenderTarget2D* Out = MakeTarget();
+	AskWhole(Face);
+	for (UTexture2D* T : LayerTextures) AskWhole(T);
+	const UTexture2D* Face2 = Cast<UTexture2D>(Face);
+	FString List;
+	for (const FCETintLayer& L : Layered)
+	{
+		List += FString::Printf(TEXT(" [%s %.2f b%d %s]"), *FPaths::GetBaseFilename(L.Texture), L.Amount, L.Blend, *L.Color.ToFColor(false).ToHex().Left(6));
+	}
+	UE_LOG(LogCEWorld, Log, TEXT("Face tint: %s (%dx%d, %d of %d mips in video memory) baked at %d with %d layers%s:%s"), *TexturePathOf(Face),
+		Face2 ? Face2->GetSizeX() : 0, Face2 ? Face2->GetSizeY() : 0, Face2 ? Face2->GetNumResidentMips() : 0, Face2 ? Face2->GetNumMips() : 0, Size, Layered.Num(),
+		Short ? *FString::Printf(TEXT("; %d textures not wholly in memory yet, drawn again when they are"), Short) : TEXT(""), *List);
+	if (Short)
+	{
+		FPendingFaceTint& P = PendingFaceTints.AddDefaulted_GetRef();
+		P.Out = Out;
+		P.WorldContext = WorldContext;
+		P.Face.Reset(Face);
+		for (UTexture2D* T : LayerTextures) P.Textures.Emplace(T);
+		P.Layers = MoveTemp(Layered);
+		P.Since = FPlatformTime::Seconds();
+	}
+	return Out;
+}
+
+void UCEAssetCache::DrawFaceTint(UObject* WorldContext, UTextureRenderTarget2D& Out, UTexture& Face, TConstArrayView<FCETintLayer> Layers, TConstArrayView<UTexture2D*> LayerTextures)
+{
+	const int32 Size = Out.SizeX;
 	UTextureRenderTarget2D* Scratch = nullptr;
-	if (Draw.Num() > 1)
+	if (Layers.Num() > 1)
 	{
 		TObjectPtr<UTextureRenderTarget2D>& S = TintScratch.FindOrAdd(Size);
-		if (!S) S = MakeTarget();
+		if (!S)
+		{
+			S = NewObject<UTextureRenderTarget2D>(this);
+			S->RenderTargetFormat = RTF_RGBA8_SRGB;
+			S->TargetGamma = 1.f;
+			S->bAutoGenerateMips = true;
+			S->ClearColor = FLinearColor::Black;
+			S->InitAutoFormat(Size, Size);
+			S->UpdateResourceImmediate(true);
+		}
 		Scratch = S;
 	}
 	// Each layer reads the face so far and writes the other target; the last one writes Out.
-	UTexture* Source = Face;
-	for (int32 k = 0; k < Draw.Num(); ++k)
+	UTexture* Source = &Face;
+	for (int32 k = 0; k < Layers.Num() && k < LayerTextures.Num(); ++k)
 	{
-		UTextureRenderTarget2D* Target = (Draw.Num() - 1 - k) % 2 == 0 ? Out : Scratch;
-		const FCETintLayer& L = *Draw[k].Key;
-		UTexture2D* Texture = Draw[k].Value;
+		UTextureRenderTarget2D* Target = (Layers.Num() - 1 - k) % 2 == 0 ? &Out : Scratch;
+		const FCETintLayer& L = Layers[k];
+		UTexture2D* Texture = LayerTextures[k];
+		if (!Texture || !Target) continue;
 		const EPixelFormat Format = Texture->GetPixelFormat();
 		const bool bDecoded = Texture->SRGB && Format != PF_BC4 && Format != PF_BC5 && Format != PF_BC6H;
 		// A detail is drawn where its alpha is; one without alpha (the game's eyeliner and eyeshadow "_d" masks are
@@ -2283,7 +2599,82 @@ UTextureRenderTarget2D* UCEAssetCache::BakeFaceTint(UObject* WorldContext, UText
 		UKismetRenderingLibrary::DrawMaterialToRenderTarget(WorldContext, Target, Mid);
 		Source = Target;
 	}
-	return Out;
+}
+
+void UCEAssetCache::UpdateFaceTints()
+{
+	const double Now = FPlatformTime::Seconds();
+	auto Whole = [](const UObject* O)
+	{
+		const UTexture2D* T = Cast<UTexture2D>(O);
+		return !T || !T->IsStreamable() || T->GetNumResidentMips() >= T->GetNumMips();
+	};
+	for (int32 i = PendingFaceTints.Num() - 1; i >= 0; --i)
+	{
+		FPendingFaceTint& P = PendingFaceTints[i];
+		UTextureRenderTarget2D* Out = P.Out.Get();
+		UObject* Context = P.WorldContext.Get();
+		UTexture* Face = Cast<UTexture>(P.Face.Get());
+		if (!Out || !Context || !Face)
+		{
+			PendingFaceTints.RemoveAtSwap(i);
+			continue;
+		}
+		bool bReady = Whole(Face);
+		for (const TStrongObjectPtr<UObject>& T : P.Textures) bReady &= Whole(T.Get());
+		// (Given up on after 30 s: drawn with what there is, as the streamer may never fit it all.)
+		if (!bReady && Now - P.Since < 30.0) continue;
+		TArray<UTexture2D*> Layered;
+		for (const TStrongObjectPtr<UObject>& T : P.Textures) Layered.Add(Cast<UTexture2D>(T.Get()));
+		DrawFaceTint(Context, *Out, *Face, P.Layers, Layered);
+		UE_LOG(LogCEWorld, Log, TEXT("Face tint: %s drawn again %s, %.1f s after the first"), *TexturePathOf(Face),
+			bReady ? TEXT("with its textures wholly in memory") : TEXT("with the mips there are"), Now - P.Since);
+		PendingFaceTints.RemoveAtSwap(i);
+	}
+}
+
+void UCEAssetCache::ReportTextures(int32 Count) const
+{
+	struct FRow { const UTexture2D* Texture; const FString* Path; int64 Resident; int64 Full; };
+	TArray<FRow> Rows;
+	int64 Resident = 0, Full = 0, PeopleResident = 0, PeopleFull = 0, Fixed = 0;
+	for (const TPair<FString, TObjectPtr<UTexture2D>>& P : Textures)
+	{
+		const UTexture2D* T = P.Value;
+		if (!T) continue;
+		const FRow Row{ T, &P.Key, T->CalcTextureMemorySizeEnum(TMC_ResidentMips), T->CalcTextureMemorySizeEnum(TMC_AllMips) };
+		Rows.Add(Row);
+		Resident += Row.Resident;
+		Full += Row.Full;
+		if (!T->IsStreamable()) Fixed += Row.Resident;
+		if (IsCharacterTexture(P.Key)) { PeopleResident += Row.Resident; PeopleFull += Row.Full; }
+	}
+	Rows.Sort([](const FRow& A, const FRow& B) { return A.Resident > B.Resident; });
+	constexpr double MB = 1048576.0;
+	UE_LOG(LogCEWorld, Log, TEXT("Textures: %d, %.0f MB in video memory of %.0f MB with every mip (%.0f MB never streamed); people's %.0f of %.0f MB"),
+		Rows.Num(), Resident / MB, Full / MB, Fixed / MB, PeopleResident / MB, PeopleFull / MB);
+	for (int32 i = 0; i < FMath::Min(Count, Rows.Num()); ++i)
+	{
+		const FRow& R = Rows[i];
+		UE_LOG(LogCEWorld, Log, TEXT("  %6.1f MB (of %6.1f) %s %dx%d %s, %d of %d mips, %s%s"), R.Resident / MB, R.Full / MB, *R.Texture->GetName(), R.Texture->GetSizeX(),
+			R.Texture->GetSizeY(), GPixelFormats[R.Texture->GetPixelFormat()].Name, R.Texture->GetNumResidentMips(), R.Texture->GetNumMips(),
+			UTexture::GetTextureGroupString(TextureGroup(R.Texture->LODGroup.GetValue())), R.Texture->IsStreamable() ? TEXT("") : TEXT(" (not streamed)"));
+		UE_LOG(LogCEWorld, Log, TEXT("           %s"), **R.Path);
+	}
+}
+
+namespace
+{
+	FAutoConsoleCommand CmdTextureReport(TEXT("texreport"),
+		TEXT("Logs the textures taking the most video memory (texreport [count], default 40; not ce.*: the engine takes a command starting CE as its custom event): file, size, mips in memory, streaming group."),
+		FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+		{
+			const int32 Count = Args.Num() ? FMath::Max(1, FCString::Atoi(*Args[0])) : 40;
+			for (TObjectIterator<UCEAssetCache> It; It; ++It)
+			{
+				if (!It->HasAnyFlags(RF_ClassDefaultObject)) It->ReportTextures(Count);
+			}
+		}));
 }
 
 void UCEAssetCache::GenerateMipsLater(UTexture2D& Texture, const FString& Path, FDdsImage&& Image, bool bSRGB, int32 MaxSize, bool bStream)
@@ -2884,6 +3275,7 @@ int64 UCEAssetCache::GetTextureBudget() const
 void UCEAssetCache::Trim(UWorld* World, bool bForce)
 {
 	CETextureStreaming::UpdateVideoMemory();
+	if (PendingFaceTints.Num()) UpdateFaceTints();
 	const double Now = FPlatformTime::Seconds();
 	const float Interval = CVarCacheTrimInterval.GetValueOnGameThread();
 	if (!World || (!bForce && (Interval <= 0.f || Now - LastTrim < Interval))) return;

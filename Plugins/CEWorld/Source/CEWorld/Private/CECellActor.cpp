@@ -63,6 +63,7 @@
 #include "Camera/PlayerCameraManager.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "CEAssetCachePending.h"
 
 namespace
 {
@@ -786,7 +787,7 @@ void ACECellActor::BeginLoadExteriorCell(const FFormKey& Cell, const FExteriorOp
 	}
 	// The cache lives as long as the world subsystem; EndPlay waits for the task.
 	const UCEAssetCache* Cache = Subsystem->GetAssetCache();
-	PendingTask = Async(EAsyncExecution::ThreadPool, [Data = Data.ToSharedRef(), Cache, Cell, Options]() -> TSharedPtr<FCECellPrep>
+	PendingTask = AsyncPool(UCEAssetCache::GetPreparePool(), [Data = Data.ToSharedRef(), Cache, Cell, Options]() -> TSharedPtr<FCECellPrep>
 	{
 		return PrepareCell(Data, *Cache, Cell, &Options);
 	});
@@ -1014,6 +1015,7 @@ void ACECellActor::EndPlay(const EEndPlayReason::Type Reason)
 	if (UCEMirrorSubsystem* Mirrors = GetWorld() ? GetWorld()->GetSubsystem<UCEMirrorSubsystem>() : nullptr) Mirrors->RemoveAll(this);
 	if (PendingTask.IsValid())
 	{
+		const FCEPendingBudget::FReleaseScope Release; // a load held back for the game thread to commit: let it finish
 		PendingTask.Wait();
 	}
 	Super::EndPlay(Reason);

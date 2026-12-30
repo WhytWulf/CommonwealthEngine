@@ -121,6 +121,16 @@ namespace CEUI::As3
 		bool bMouseDown = false;
 		FDisplay* Dragging = nullptr;
 		FVector2f DragOffset = FVector2f::ZeroVector;
+		/** startDrag's bounds (parent coordinates: where the dragged object's x/y may go), if it gave any. */
+		bool bDragBounded = false;
+		FVector2f DragMin = FVector2f::ZeroVector;
+		FVector2f DragMax = FVector2f::ZeroVector;
+		/** Where a dragged object goes for the mouse at Local (its parent's coordinates): kept within the bounds. */
+		FVector2f DragPosition(const FVector2f& Local) const
+		{
+			const FVector2f P = Local - DragOffset;
+			return bDragBounded ? FVector2f(FMath::Clamp(P.X, DragMin.X, DragMax.X), FMath::Clamp(P.Y, DragMin.Y, DragMax.Y)) : P;
+		}
 		double Now = 0;
 
 		// Objects of nodes.

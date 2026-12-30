@@ -68,6 +68,10 @@ namespace
 
 	TAutoConsoleVariable<int32> CVarLogKeys(TEXT("ce.Sam.LogKeys"), 0,
 		TEXT("Logs each key the Screen Archer Menu gets and what it called on its movie."));
+	TAutoConsoleVariable<float> CVarMorphInterval(TEXT("ce.Sam.MorphInterval"), 0.1f,
+		TEXT("Body Morphs: while a slider is dragged, the body is re-shaped at most this often (seconds); the last value always lands."));
+	TAutoConsoleVariable<bool> CVarMorphLog(TEXT("ce.Sam.MorphLog"), false,
+		TEXT("Body Morphs: log each body morph change the menu applies (target, morph = value)."));
 
 	const FValue& ArgOf(TArrayView<const FValue> Args, int32 i) { static const FValue None; return Args.IsValidIndex(i) ? Args[i] : None; }
 	/** The k-th argument from the end (the menu's own args come last, after the [index, value] a set call adds). */
@@ -219,6 +223,9 @@ namespace
 			if (Key == TEXT("names") || Key == TEXT("values") || Key == TEXT("widgets")) return ECtx::Plain;
 			// A list menu's own rows ({name, func}: Looks, Inventory, Location, About): each row's func is a function.
 			if (Key == TEXT("list")) return ECtx::ListEntry;
+			// A slider menu's own range ({type: int|float, min, max, step}: Body Morphs, face sliders): its type is the
+			// VALUE enum. (Compiled as a function, it read 0, so the rows never showed or sent their values.)
+			if (Key == TEXT("slider")) return ECtx::Value;
 			return ECtx::Func; // get, set, enter, leave, init, release, notification, title, hover, func...
 		case ECtx::ListEntry: return Key == TEXT("func") ? ECtx::Func : ECtx::Plain;
 		case ECtx::Func:
@@ -515,6 +522,69 @@ namespace
 		FFormKey LookOptionsRace;
 		bool bLookOptionsFemale = false;
 		const void* LookOptionsData = nullptr;
+
+		// Body Morphs: slider changes not yet applied (morph, value as the look stores it), on MorphTarget. Applied at
+		// once, then at most every ce.Sam.MorphInterval while a slider is dragged, and always once after the last change.
+		FFormKey MorphTarget;
+		TArray<TPair<FString, float>> MorphPending;
+		double MorphApplied = -1000.0;
+		FTSTicker::FDelegateHandle MorphTicker;
+
+		/** Applies the pending body morph changes to the target's look (host). False (logged) if its look can't change. */
+		bool FlushBodyMorphs()
+		{
+			if (MorphTicker.IsValid())
+			{
+				FTSTicker::RemoveTicker(MorphTicker);
+				MorphTicker.Reset();
+			}
+			if (MorphPending.IsEmpty()) return true;
+			const TArray<TPair<FString, float>> Pending = MoveTemp(MorphPending);
+			MorphPending.Reset();
+			MorphApplied = FPlatformTime::Seconds();
+			UCEScriptSubsystem* S = Host();
+			FCEAppearance Look;
+			if (!S || !S->ReadAppearance || !S->ReadAppearance(MorphTarget, Look) || !Look.IsSet())
+			{
+				LogOnce(TEXT("Body Morphs"), TEXT("The target has no looks to edit (not a loaded character)"));
+				return false;
+			}
+			// (Set as LooksMenu itself does, under no keyword: what its body sliders show.)
+			for (const TPair<FString, float>& P : Pending) Look.SetBodyMorph(P.Key, P.Value);
+			const bool bOk = S->WriteAppearance && S->WriteAppearance(MorphTarget, Look);
+			if (!bOk) LogOnce(TEXT("Body Morphs"), TEXT("The target's looks can't be changed"));
+			if (CVarMorphLog.GetValueOnGameThread())
+			{
+				FString List;
+				for (const TPair<FString, float>& P : Pending) List += FString::Printf(TEXT(" %s=%.2f"), *P.Key, P.Value);
+				UE_LOG(LogCommonwealth, Log, TEXT("SAM: body morphs on %s:%s (%s, %d morphs on the look)"), *MorphTarget.ToString(), *List,
+					bOk ? TEXT("applied") : TEXT("failed"), Look.BodyMorphs.Num());
+			}
+			return bOk;
+		}
+		/** A slider's change: applied now if the last was long enough ago, else when the interval is up (the newest value). */
+		bool QueueBodyMorph(const FFormKey& Target, const FString& Morph, float Value)
+		{
+			if (Target != MorphTarget) { FlushBodyMorphs(); MorphTarget = Target; }
+			if (TPair<FString, float>* Was = MorphPending.FindByPredicate([&](const TPair<FString, float>& P) { return P.Key.Equals(Morph, ESearchCase::IgnoreCase); })) Was->Value = Value;
+			else MorphPending.Emplace(Morph, Value);
+			const double Interval = FMath::Max(0.0, double(CVarMorphInterval.GetValueOnGameThread()));
+			if (FPlatformTime::Seconds() - MorphApplied >= Interval) return FlushBodyMorphs();
+			if (!MorphTicker.IsValid())
+			{
+				const TWeakPtr<FSamMenu> Weak = AsShared();
+				MorphTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak](float)
+				{
+					const TSharedPtr<FSamMenu> M = Weak.Pin();
+					if (!M) return false;
+					if (FPlatformTime::Seconds() - M->MorphApplied < FMath::Max(0.0, double(CVarMorphInterval.GetValueOnGameThread()))) return true;
+					M->MorphTicker.Reset(); // (this ticker ends by returning false)
+					M->FlushBodyMorphs();
+					return false;
+				}));
+			}
+			return true;
+		}
 
 		// A Papyrus call the menu waits on (CallPapyrusForm / CallPapyrusGlobal).
 		uint32 LatentSerial = 0;
@@ -850,6 +920,7 @@ namespace
 		void OnClosed()
 		{
 			if (!bOpen) return;
+			FlushBodyMorphs(); // (a slider let go just before closing still lands)
 			bOpen = false;
 			bReady = false;
 			bTextInput = false;
@@ -2011,6 +2082,7 @@ namespace
 		{
 			FLook L;
 			FString Why;
+			M.FlushBodyMorphs();
 			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Body Morphs"), Why);
 			const FString Category = V.ToString(FromEnd(Args, 0));
 			const TArray<CESam::FBodyMorphCategory> Pages = CESam::BodyMorphCategories(*L.Data, L.Look.bFemale);
@@ -2025,22 +2097,25 @@ namespace
 			}
 			return SamItems(V, Names, Values);
 		});
-		DefHost(Vm, Code, TEXT("SetBodyMorph"), [ReadLook, WriteLook](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs Args)
+		DefHost(Vm, Code, TEXT("SetBodyMorph"), [](FSamMenu& M, FVm& V, UCEScriptSubsystem&, FFormKey T, FArgs Args)
 		{
+			// (index, value): the slider's value in percent, -100..200. Dragging sends one per mouse move: the body is
+			// re-shaped at most every ce.Sam.MorphInterval, and with the last value once the slider stops.
 			const int32 Row = V.ToInt(ArgOf(Args, 0));
 			if (!M.MorphPage.Morphs.IsValidIndex(Row)) return M.Fail(V, TEXT("Body Morphs"), TEXT("No such body morph"));
-			FLook L;
-			FString Why;
-			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Body Morphs"), Why);
-			// (Set as LooksMenu itself does, under no keyword: what its body sliders show.)
-			L.Look.SetBodyMorph(M.MorphPage.Morphs[Row], float(V.ToNumber(ArgOf(Args, 1))) / 100.f);
-			if (!WriteLook(S, T, L.Look)) return M.Fail(V, TEXT("Body Morphs"), TEXT("The target's looks can't be changed"));
+			const double Percent = V.ToNumber(ArgOf(Args, 1));
+			if (!FMath::IsFinite(Percent)) return M.Fail(V, TEXT("Body Morphs"), TEXT("The slider sent no value"));
+			if (!M.QueueBodyMorph(T, M.MorphPage.Morphs[Row], float(FMath::RoundToDouble(Percent)) / 100.f))
+			{
+				return SamError(V, TEXT("The target's looks can't be changed"));
+			}
 			return SamSuccess(V);
 		});
 		DefHost(Vm, Code, TEXT("ResetBodyMorphs"), [ReadLook, WriteLook](FSamMenu& M, FVm& V, UCEScriptSubsystem& S, FFormKey T, FArgs)
 		{
 			FLook L;
 			FString Why;
+			M.FlushBodyMorphs();
 			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Body Morphs"), Why);
 			// (Morphs mods set under their own keywords stay.)
 			L.Look.BodyMorphs.RemoveAll([](const FCEBodyMorph& B) { return B.Keyword.IsNull(); });
@@ -2051,6 +2126,7 @@ namespace
 		{
 			FLook L;
 			FString Why;
+			M.FlushBodyMorphs();
 			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Save Bodyslide Preset"), Why);
 			const FString Name = V.ToString(ArgOf(Args, 0)).TrimStartAndEnd();
 			const FString File = FPaths::MakeValidFileName(Name);
@@ -2070,6 +2146,7 @@ namespace
 		{
 			FLook L;
 			FString Why;
+			M.FlushBodyMorphs();
 			if (!ReadLook(M, S, T, L, Why)) return M.Fail(V, TEXT("Load Bodyslide Preset"), Why);
 			const FString Path = V.ToString(ArgOf(Args, 0));
 			FString Xml;
@@ -2452,10 +2529,56 @@ namespace
 			UE_LOG(LogCommonwealth, Log, TEXT("%s"), *Line);
 			Ar.Log(Line);
 		}
-		else Ar.Log(TEXT("sm [toggle | close | reloadmenus | flycam | pause | open <menu> | call <function> [args]]"));
+		else if (What == TEXT("sliders"))
+		{
+			// Test: the shown page's rows as the movie has them (no screenshot needed): each row's label and value text,
+			// its slider's range and value, and where the thumb sits on the track.
+			CEUI::As3::FMoviePlayer* P = M.bReady ? M.Player() : nullptr;
+			if (!P) { Ar.Log(TEXT("sm: open the menu first (sm)")); return; }
+			FVm& Vm = P->GetVm();
+			const FValue Instance = FSamMenu::MenuInstance(*P);
+			const FValue List = Instance.IsObject() ? Vm.Get(Instance, TEXT("sliderList")) : FValue();
+			const FValue Entries = List.IsObject() ? Vm.Get(List, TEXT("entries")) : FValue();
+			Vm.ReportError(TEXT("sm sliders"));
+			if (!Entries.IsObject()) { Ar.Log(TEXT("sm: the menu has no slider list")); return; }
+			auto Num = [&Vm](const FValue& O, const TCHAR* Name) { return O.IsObject() ? Vm.ToNumber(Vm.Get(O, Name)) : std::numeric_limits<double>::quiet_NaN(); };
+			auto Text = [&Vm](const FValue& O, const TCHAR* Child) { const FValue C = O.IsObject() ? Vm.Get(O, Child) : FValue(); return C.IsObject() ? Vm.ToString(Vm.Get(C, TEXT("text"))) : FString(TEXT("-")); };
+			const int32 Count = int32(Num(Entries, TEXT("length")));
+			int32 Shown = 0, Off = 0;
+			for (int32 i = 0; i < Count; ++i)
+			{
+				const FValue E = Vm.Get(Entries, FString::FromInt(i));
+				if (!E.IsObject() || !FVm::ToBoolean(Vm.Get(E, TEXT("visible")))) continue;
+				++Shown;
+				const FValue Slider = Vm.Get(E, TEXT("slider"));
+				const bool bSlider = Slider.IsObject() && FVm::ToBoolean(Vm.Get(Slider, TEXT("visible")));
+				FString Line = FString::Printf(TEXT("SAM slider row %d: id %d y %.1f type %s valueType %s label \"%s\" value \"%s\""), i, int32(Num(E, TEXT("id"))), Num(E, TEXT("y")),
+					*Vm.ToString(Vm.Get(E, TEXT("type"))), *Vm.ToString(Vm.Get(E, TEXT("valueType"))), *Text(E, TEXT("text")), *Text(E, TEXT("value")));
+				if (bSlider)
+				{
+					const FValue Thumb = Vm.Get(Slider, TEXT("Thumb_mc")), Track = Vm.Get(Slider, TEXT("Track_mc"));
+					const double ThumbX = Num(Thumb, TEXT("x")), MinX = Num(Slider, TEXT("fMinThumbX")), MaxX = Num(Slider, TEXT("fMaxThumbX"));
+					const double Lo = Num(Slider, TEXT("minimum")), Hi = Num(Slider, TEXT("maximum")), At = Num(Slider, TEXT("position"));
+					// Where the thumb should be for the value, and whether it is (and on its own row: track and thumb at one height).
+					const double Want = Hi > Lo ? MinX + (At - Lo) / (Hi - Lo) * (MaxX - MinX) : MinX;
+					const bool bOn = FMath::IsFinite(ThumbX) && FMath::Abs(ThumbX - Want) < 1.0 && FMath::Abs(Num(Thumb, TEXT("y")) - Num(Track, TEXT("y"))) < 20.0;
+					if (!bOn) ++Off;
+					Line += FString::Printf(TEXT(" | slider x %.1f range %g..%g position %g (valueMod %g) | thumb x %.1f y %.1f (want x %.1f) track x %.1f y %.1f width %.1f thumb range %.1f..%.1f%s"),
+						Num(Slider, TEXT("x")), Lo, Hi, At, Num(E, TEXT("valueMod")), ThumbX, Num(Thumb, TEXT("y")), Want, Num(Track, TEXT("x")), Num(Track, TEXT("y")), Num(Track, TEXT("width")),
+						MinX, MaxX, bOn ? TEXT("") : TEXT(" OFF ITS TRACK"));
+				}
+				Vm.ReportError(TEXT("sm sliders"));
+				UE_LOG(LogCommonwealth, Log, TEXT("%s"), *Line);
+				Ar.Log(Line);
+			}
+			const FString Sum = FString::Printf(TEXT("SAM sliders: %d rows shown, %d thumbs off their track"), Shown, Off);
+			UE_LOG(LogCommonwealth, Log, TEXT("%s"), *Sum);
+			Ar.Log(Sum);
+		}
+		else Ar.Log(TEXT("sm [toggle | close | reloadmenus | flycam | pause | open <menu> | call <function> [args] | sliders]"));
 	}
 
 	FAutoConsoleCommandWithWorldArgsAndOutputDevice CmdSam(TEXT("sm"),
-		TEXT("The Screen Archer Menu: sm toggles it; sm reloadmenus reads its menus again; sm flycam / sm pause toggle its free camera and the pause; sm open <menu> opens a page; sm call <function> [args] calls a menu function and logs the result."),
+		TEXT("The Screen Archer Menu: sm toggles it; sm reloadmenus reads its menus again; sm flycam / sm pause toggle its free camera and the pause; sm open <menu> opens a page; sm call <function> [args] calls a menu function and logs the result; sm sliders logs the shown page's slider rows."),
 		FConsoleCommandWithWorldArgsAndOutputDeviceDelegate::CreateStatic(&RunSam));
 }

@@ -250,7 +250,7 @@ namespace CEUI::As3
 		{
 			const FSwfNode* P = S.Dragging->Node->GetParent();
 			const FVector2f Local = P ? P->GetConcatenatedMatrix().Inverse().Transform(Mouse) : Mouse;
-			S.Dragging->Node->SetPosition(Local - S.DragOffset);
+			S.Dragging->Node->SetPosition(S.DragPosition(Local));
 		}
 		FDisplay* Hit = S.HitTest(Mouse);
 		if (Hit != S.Over)

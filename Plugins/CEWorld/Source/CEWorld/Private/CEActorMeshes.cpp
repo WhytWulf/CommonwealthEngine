@@ -13,6 +13,10 @@
 #include "CEData/TriFile.h"
 #include "Misc/Paths.h"
 #include "Animation/Skeleton.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "GameFramework/Actor.h"
+#include "HAL/IConsoleManager.h"
+#include "HAL/PlatformTime.h"
 #include "Engine/SkeletalMesh.h"
 #include "Engine/SkinnedAssetCommon.h"
 #include "ReferenceSkeleton.h"
@@ -161,6 +165,38 @@ namespace
 	{
 		int32 Bar = INDEX_NONE;
 		return Name.FindLastChar(TEXT('|'), Bar) ? Name.Mid(Bar + 1) : FString();
+	}
+
+	/**
+	 * A section's texel density for the texture streamer (world size per UV unit), measured as the editor measures a
+	 * static mesh's: per triangle sqrt(area / UV area), weighted by sqrt(area), the lowest and highest tenth left out.
+	 * 0 when nothing can be measured. The editor measures it too (USkinnedAsset::InitResources, from the render data),
+	 * a packaged game doesn't: there it was set to 1, and the streamer then wanted people's textures at their smallest
+	 * mips however close they were.
+	 */
+	float SectionUVDensity(const FCEActorSection& S)
+	{
+		TArray<TPair<float, float>> Tris; // density, weight
+		Tris.Reserve(S.Triangles.Num() / 3);
+		for (int32 t = 0; t + 2 < S.Triangles.Num(); t += 3)
+		{
+			const int32 A = S.Triangles[t], B = S.Triangles[t + 1], C = S.Triangles[t + 2];
+			if (!S.Positions.IsValidIndex(A) || !S.Positions.IsValidIndex(B) || !S.Positions.IsValidIndex(C)) continue;
+			if (!S.UVs.IsValidIndex(A) || !S.UVs.IsValidIndex(B) || !S.UVs.IsValidIndex(C)) continue;
+			const float Area = FVector3f::CrossProduct(S.Positions[B] - S.Positions[A], S.Positions[C] - S.Positions[A]).Size();
+			const FVector2f U = S.UVs[B] - S.UVs[A], V = S.UVs[C] - S.UVs[A];
+			const float UVArea = FMath::Abs(U.X * V.Y - U.Y * V.X);
+			if (Area > UE_SMALL_NUMBER && UVArea > UE_SMALL_NUMBER) Tris.Emplace(FMath::Sqrt(Area / UVArea), FMath::Sqrt(Area));
+		}
+		Tris.Sort([](const TPair<float, float>& L, const TPair<float, float>& R) { return L.Key < R.Key; });
+		const int32 Skip = FMath::FloorToInt(0.1f * float(Tris.Num()));
+		double Sum = 0.0, Weight = 0.0;
+		for (int32 i = Skip; i < Tris.Num() - Skip; ++i)
+		{
+			Sum += double(Tris[i].Key) * Tris[i].Value;
+			Weight += Tris[i].Value;
+		}
+		return Weight > UE_SMALL_NUMBER ? float(Sum / Weight) : 0.f;
 	}
 }
 
@@ -363,6 +399,9 @@ FString UCEAssetCache::AssembleActorParts(const FString& SkeletonPath, TArray<FS
 	return Key;
 }
 
+static TAutoConsoleVariable<bool> CVarBodyMorphLog(TEXT("ce.Body.MorphLog"), false,
+	TEXT("Log each body morph (body slider) applied to a mesh: the morphs, vertices moved and how far, and in-place re-shapes."));
+
 USkeletalMesh* UCEAssetCache::GetSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath, const FString& ExpressionFile)
 {
 	check(IsInGameThread());
@@ -391,6 +430,7 @@ USkeletalMesh* UCEAssetCache::GetSkeletalMesh(const FString& ModelPath, const FS
 	}
 	USkeletalMesh* Mesh = BuildSkeletalMesh(*Model, *SkeletonModel, SkeletonPath, Expressions.Get());
 	SkeletalMeshes.Add(Key, Mesh);
+	NoteSkeletalMeshSource(Mesh, ModelPath, SkeletonPath, FString(), {}, ExpressionFile);
 	UE_LOG(LogCEWorld, Log, TEXT("Skeletal mesh %s on %s: %d bones, %d sections"), *ModelPath, *SkeletonPath, Mesh->GetRefSkeleton().GetRawBoneNum(), Model->Sections.Num());
 	return Mesh;
 }
@@ -488,7 +528,7 @@ USkeletalMesh* UCEAssetCache::GetMorphedSkeletalMesh(const FString& ModelPath, c
 		return Mesh;
 	}
 	FCEActorModel Morphed = *Model;
-	int32 Moved = 0;
+	int32 Moved = 0, MovedVertices = 0;
 	float Furthest = 0.f;
 	for (int32 i = 0; i < Morphed.Sections.Num(); ++i)
 	{
@@ -522,8 +562,23 @@ USkeletalMesh* UCEAssetCache::GetMorphedSkeletalMesh(const FString& ModelPath, c
 			if (!Offsets.IsValidIndex(S.SourceVertex[v])) continue;
 			const FVector3f Cm = CEWorld::ToUnrealDirection(Offsets[S.SourceVertex[v]]) * float(CEWorld::UnitsToCm);
 			Furthest = FMath::Max(Furthest, Cm.Size());
+			MovedVertices += Cm.SizeSquared() > 1e-8f;
 			S.Positions[v] += Cm;
 		}
+	}
+	if (CVarBodyMorphLog.GetValueOnGameThread() && NumBody)
+	{
+		FString Weights;
+		for (int32 i = 0; i < BodyApply.Num(); ++i)
+		{
+			for (const TPair<const FBodyTriMorph*, float>& A : BodyApply[i]) Weights += FString::Printf(TEXT(" %s:%d verts x %.2f"), *Model->Sections[i].Shape, A.Key->Vertices.Num(), A.Value);
+		}
+		UE_LOG(LogCEWorld, Log, TEXT("Body morphs on %s (%s): %d applied, %d shapes and %d vertices moved, up to %.2f cm:%s"), *ModelPath, *Model->BodyTri, NumBody, Moved,
+			MovedVertices, Furthest, *Weights);
+	}
+	else if (CVarBodyMorphLog.GetValueOnGameThread() && BodyMorphs.Num())
+	{
+		UE_LOG(LogCEWorld, Log, TEXT("Body morphs on %s: none apply (body morph file: %s)"), *ModelPath, Model->BodyTri.IsEmpty() ? TEXT("none") : *Model->BodyTri);
 	}
 	UE_LOG(LogCEWorld, Verbose, TEXT("Morphs on %s: %d face, %d body, %d shapes moved, up to %.2f cm"), *ModelPath, Apply.Num(), NumBody, Moved, Furthest);
 	if (Moved == 0)
@@ -537,7 +592,64 @@ USkeletalMesh* UCEAssetCache::GetMorphedSkeletalMesh(const FString& ModelPath, c
 		It.RemoveCurrent();
 	}
 	MorphedMeshes.Add(Key, Mesh);
+	NoteSkeletalMeshSource(Mesh, ModelPath, SkeletonPath, MorphFile, Morphs, ExpressionFile);
 	return Mesh;
+}
+
+void UCEAssetCache::NoteSkeletalMeshSource(USkeletalMesh* Mesh, const FString& Model, const FString& Skeleton, const FString& MorphFile,
+	TConstArrayView<TPair<FString, float>> FaceMorphs, const FString& ExpressionFile)
+{
+	if (!Mesh) return;
+	// (Morphed meshes come and go while sliders move: the entries of collected ones are dropped now and then.)
+	if (SkeletalMeshSources.Num() >= 1024 && (SkeletalMeshSources.Num() & 255) == 0)
+	{
+		for (auto It = SkeletalMeshSources.CreateIterator(); It; ++It) if (!It->Key.ResolveObjectPtr()) It.RemoveCurrent();
+	}
+	FSkeletalMeshSource& Source = SkeletalMeshSources.FindOrAdd(TObjectKey<USkeletalMesh>(Mesh));
+	Source.Model = Model;
+	Source.Skeleton = Skeleton;
+	Source.MorphFile = MorphFile;
+	Source.ExpressionFile = ExpressionFile;
+	Source.FaceMorphs = TArray<TPair<FString, float>>(FaceMorphs);
+}
+
+int32 UCEAssetCache::ReshapeBodyMorphs(AActor& Actor, TConstArrayView<FString> BodyModels, TConstArrayView<TPair<FString, float>> BodyMorphs)
+{
+	check(IsInGameThread());
+	const double Start = FPlatformTime::Seconds();
+	TMap<USkeletalMesh*, USkeletalMesh*> Swaps;
+	TInlineComponentArray<USkeletalMeshComponent*> Parts(&Actor);
+	int32 Changed = 0;
+	for (USkeletalMeshComponent* Part : Parts)
+	{
+		USkeletalMesh* Old = Part ? Part->GetSkeletalMeshAsset() : nullptr;
+		if (!Old) continue;
+		USkeletalMesh** New = Swaps.Find(Old);
+		if (!New)
+		{
+			USkeletalMesh* Shaped = Old;
+			const FSkeletalMeshSource* Found = SkeletalMeshSources.Find(TObjectKey<USkeletalMesh>(Old));
+			const FCEActorModel* Model = Found && BodyModels.Contains(Found->Model) ? FindActorModel(Found->Model) : nullptr;
+			if (Model && !Model->BodyTri.IsEmpty())
+			{
+				const FSkeletalMeshSource Source = *Found; // (the map grows as meshes are made)
+				if (USkeletalMesh* Made = GetMorphedSkeletalMesh(Source.Model, Source.Skeleton, Source.MorphFile, Source.FaceMorphs, BodyMorphs, Source.ExpressionFile)) Shaped = Made;
+			}
+			New = &Swaps.Add(Old, Shaped);
+		}
+		if (*New == Old) continue;
+		// (Not re-posed: the pose, the animation instance and the part's materials stay; the same skeleton.)
+		Part->SetSkeletalMeshAsset(*New);
+		++Changed;
+	}
+	if (CVarBodyMorphLog.GetValueOnGameThread())
+	{
+		FString Values;
+		for (const TPair<FString, float>& M : BodyMorphs) Values += FString::Printf(TEXT(" %s=%.2f"), *M.Key, M.Value);
+		UE_LOG(LogCEWorld, Log, TEXT("Body morphs: %s re-shaped in place, %d of %d parts changed mesh (%.1f ms):%s"), *Actor.GetName(), Changed, Parts.Num(),
+			(FPlatformTime::Seconds() - Start) * 1000.0, Values.IsEmpty() ? TEXT(" none") : *Values);
+	}
+	return Changed;
 }
 
 USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, const FCEActorModel& SkeletonModelRef, const FString& SkeletonPath,
@@ -706,7 +818,9 @@ USkeletalMesh* UCEAssetCache::BuildSkeletalMesh(const FCEActorModel& ModelRef, c
 		for (const int32 T : S.Triangles) Indices.Add(uint32(Base + T));
 		Base += S.Positions.Num();
 		SlotMaterials.Add(FSkeletalMaterial(S.Material, FName(*FString::Printf(TEXT("%s_%d"), *S.Shape, s))));
-		if (!FPlatformProperties::HasEditorOnlyData()) SlotMaterials.Last().UVChannelData = FMeshUVChannelInfo(1.f); // cooked: nothing measures it
+		// (Needed set in a packaged game: the streamer's lookup ensures it is.)
+		const float Density = SectionUVDensity(S);
+		if (Density > 0.f || !FPlatformProperties::HasEditorOnlyData()) SlotMaterials.Last().UVChannelData = FMeshUVChannelInfo(Density > 0.f ? Density : 1.f);
 	}
 	Lod->StaticVertexBuffers.ColorVertexBuffer.InitFromColorArray(Colors);
 	Lod->SkinWeightVertexBuffer.SetMaxBoneInfluences(4);

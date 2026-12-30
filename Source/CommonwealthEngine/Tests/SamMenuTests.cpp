@@ -44,6 +44,26 @@ bool FCESamMenuCompileTest::RunTest(const FString& Parameters)
 	CESamMenu::CompileMenuJson(TEXT("{\"type\":\"mixed\",\"items\":[{\"name\":\"A\",\"type\":\"list\",\"func\":{\"type\":\"sam\",\"name\":\"F\"}}],")
 		TEXT("\"save\":{\"name\":\"$SAM_Save\",\"type\":\"func\",\"func\":{\"type\":\"entry\",\"entry\":{\"title\":\"T\",\"func\":{\"type\":\"sam\",\"name\":\"G\"}}}}}"), Bad);
 	TestEqual(TEXT("items, hotkeys and entries compile"), Bad.Num(), 0);
+
+	// A slider menu's own range (Body Morphs' shape): its type is the movie's VALUE enum (int 2, float 3), not a
+	// function type. Read as 0, the rows showed no values, their thumbs sat nowhere and dragging sent nothing.
+	for (const TPair<const TCHAR*, double>& Case : { TPair<const TCHAR*, double>(TEXT("int"), 2.0), TPair<const TCHAR*, double>(TEXT("float"), 3.0) })
+	{
+		Bad.Reset();
+		const FString Slider = CESamMenu::CompileMenuJson(FString::Printf(TEXT("{\"type\":\"slider\",\"slider\":{\"type\":\"%s\",\"min\":-100,\"max\":200,\"step\":1,\"stepkey\":1},")
+			TEXT("\"get\":{\"type\":\"sam\",\"name\":\"GetRows\",\"args\":[{\"type\":\"var\",\"name\":\"page\"}]},\"set\":{\"type\":\"sam\",\"name\":\"SetRow\"}}"), Case.Key), Bad);
+		TSharedPtr<FJsonObject> SliderMenu;
+		const TSharedRef<TJsonReader<TCHAR>> SliderReader = TJsonReaderFactory<TCHAR>::Create(Slider);
+		if (!TestTrue(TEXT("slider menu reads back"), FJsonSerializer::Deserialize(SliderReader, SliderMenu) && SliderMenu.IsValid())) return false;
+		TestEqual(TEXT("menu type slider"), SliderMenu->GetNumberField(TEXT("type")), 5.0);
+		const TSharedPtr<FJsonObject> Range = SliderMenu->GetObjectField(TEXT("slider"));
+		TestEqual(FString::Printf(TEXT("slider value type %s"), Case.Key), Range->GetNumberField(TEXT("type")), Case.Value);
+		TestEqual(TEXT("slider min kept"), Range->GetNumberField(TEXT("min")), -100.0);
+		TestEqual(TEXT("slider max kept"), Range->GetNumberField(TEXT("max")), 200.0);
+		TestFalse(TEXT("the range isn't a function"), Range->HasField(TEXT("default")));
+		TestEqual(TEXT("get arg type var"), SliderMenu->GetObjectField(TEXT("get"))->GetArrayField(TEXT("args"))[0]->AsObject()->GetNumberField(TEXT("type")), 1.0);
+		TestEqual(TEXT("slider menu compiles clean"), Bad.Num(), 0);
+	}
 	return true;
 }
 

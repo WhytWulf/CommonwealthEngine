@@ -1476,6 +1476,21 @@ namespace CEUI::As3
 			S.Dragging = &D;
 			const FVector2f Local = D.Node->GetParent() ? D.Node->GetParent()->GetConcatenatedMatrix().Inverse().Transform(S.Player.GetMousePosition()) : S.Player.GetMousePosition();
 			S.DragOffset = FVm::ToBoolean(Arg(Args, 0)) ? FVector2f::ZeroVector : Local - D.Node->GetPosition();
+			// startDrag(lockCenter, bounds): the object's x/y stay within the rectangle (sliders' thumbs ride their track:
+			// a height-0 rectangle keeps y fixed).
+			S.bDragBounded = false;
+			const FValue Bounds = Arg(Args, 1);
+			if (Bounds.IsObject())
+			{
+				const double X = V.ToNumber(V.Get(Bounds, TEXT("x"))), Y = V.ToNumber(V.Get(Bounds, TEXT("y")));
+				const double W = V.ToNumber(V.Get(Bounds, TEXT("width"))), H = V.ToNumber(V.Get(Bounds, TEXT("height")));
+				if (FMath::IsFinite(X) && FMath::IsFinite(Y) && FMath::IsFinite(W) && FMath::IsFinite(H))
+				{
+					S.bDragBounded = true;
+					S.DragMin = FVector2f(float(FMath::Min(X, X + W)), float(FMath::Min(Y, Y + H)));
+					S.DragMax = FVector2f(float(FMath::Max(X, X + W)), float(FMath::Max(Y, Y + H)));
+				}
+			}
 			return FValue();
 		});
 		Method(Vm, Sp, TEXT("stopDrag"), [&S](FVm&, FDisplay& D, FArgs) { if (S.Dragging == &D) S.Dragging = nullptr; return FValue(); });

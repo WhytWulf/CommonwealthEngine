@@ -5,14 +5,18 @@
 #include "CEData/NifFile.h"
 #include "CEData/FormKey.h"
 #include "CEData/RenderRecords.h"
+#include "CEWorld/CEAppearance.h"
+#include "UObject/StrongObjectPtr.h"
 #include "UObject/Object.h"
 #include "UObject/ObjectKey.h"
+#include <atomic>
 #include "CEAssetCache.generated.h"
 
 class FCEGameData;
 class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UStaticMesh;
+class AActor;
 class USkeletalMesh;
 class USkeleton;
 struct FCEAnimClip;
@@ -24,7 +28,10 @@ class UTextureCube;
 /** Files read and parsed for a load, waiting to become Unreal objects (UCEAssetCache::CommitAssets). */
 struct FCEPreparedAssets;
 struct FMaterialFile;
-namespace CEAssetCacheDetail { struct FSurface; struct FSwapSource; }
+namespace CEAssetCacheDetail { struct FSurface; struct FSwapSource; struct FDecodedTexture; struct FSharedMesh; }
+class FCEPendingBudget;
+class FQueuedThreadPool;
+template <typename T> class TCEInFlight;
 
 /** Counters from a load, for logs and tests. */
 struct CEWORLD_API FCEAssetLoadStats
@@ -221,6 +228,7 @@ class CEWORLD_API UCEAssetCache : public UObject
 	GENERATED_BODY()
 
 public:
+	UCEAssetCache();
 	void Initialize(TSharedRef<const FCEGameData> InGameData);
 
 	/** Loads every mesh not already cached. Heavy parsing runs in parallel; object creation on the calling (game) thread. */
@@ -232,6 +240,11 @@ public:
 	 */
 	TSharedRef<FCEPreparedAssets> PrepareAssets(const TArray<FString>& MeshPaths, const TArray<FString>& ColorTextures,
 		const TArray<FString>& NormalTextures, const TArray<FString>& LinearTextures = {}) const;
+	/**
+	 * The threads background PrepareAssets calls run on (AsyncPool): their own, as a prepare may wait there for the game
+	 * thread to commit (ce.Cache.PendingMaxMB), and GThreadPool runs on the task graph's workers.
+	 */
+	static FQueuedThreadPool& GetPreparePool();
 	/**
 	 * Game thread: creates the textures, materials and meshes of a prepared load, stopping once
 	 * FPlatformTime::Seconds() passes Deadline. Returns true when everything is done; call again to continue.
@@ -415,6 +428,14 @@ public:
 	 */
 	USkeletalMesh* GetMorphedSkeletalMesh(const FString& ModelPath, const FString& SkeletonPath, const FString& MorphFile,
 		TConstArrayView<TPair<FString, float>> Morphs, TConstArrayView<TPair<FString, float>> BodyMorphs = {}, const FString& ExpressionFile = FString());
+	/**
+	 * Re-shapes an actor's built parts for new body morph values in place (body sliders dragged: no rebuild of the
+	 * body). Each skeletal mesh component whose mesh this cache made from one of BodyModels (the models the body was
+	 * built with body morphs: its body and what's worn, not head parts) and whose model has a body morph file gets the
+	 * same mesh with BodyMorphs instead; components sharing a mesh (the owner's copy, overlay layers) get the same new
+	 * one. Returns how many components changed mesh.
+	 */
+	int32 ReshapeBodyMorphs(AActor& Actor, TConstArrayView<FString> BodyModels, TConstArrayView<TPair<FString, float>> BodyMorphs);
 	/** A body morph file (data path), read on first use; null (logged once) if it can't be read. */
 	TSharedPtr<const struct FBodyTriMorphs> GetBodyTriMorphs(const FString& DataPath);
 	/** A .tri morph file (data path), read on first use; null (logged once) if it can't be read. */
@@ -469,6 +490,11 @@ public:
 	 * needs them); safe on any thread.
 	 */
 	void GetSwapTextures(const TMap<FString, FString>& Swaps, TArray<FString>& OutColor, TArray<FString>& OutNormal, TArray<FString>& OutLinear) const;
+	/**
+	 * Debug (console: texreport [count]): logs the Count textures taking the most video memory, with their file, size, mips in
+	 * memory, streaming group and the share people's textures (textures/actors/character/) take.
+	 */
+	void ReportTextures(int32 Count) const;
 	/** GetSwappedMaterial on each of a component's slots (its mesh's own materials); true if any changed. */
 	bool ApplyMaterialSwaps(class UMeshComponent& Component, const TMap<FString, FString>& Swaps);
 	/**
@@ -507,6 +533,20 @@ private:
 	void MarkKnown(const FString& Path);
 	mutable FRWLock KnownLock;
 	TSet<FString> Known;
+	/**
+	 * Bytes held by prepared-but-uncommitted loads (decoded textures, parsed meshes), and the gate that holds workers
+	 * back past ce.Cache.PendingMaxMB. Shared with the loads, which can outlive a commit.
+	 */
+	TSharedPtr<FCEPendingBudget, ESPMode::ThreadSafe> Pending;
+	/** Textures being decoded or waiting to be committed, by path: loads prepared at the same time share one decode. */
+	TSharedPtr<TCEInFlight<CEAssetCacheDetail::FDecodedTexture>, ESPMode::ThreadSafe> TexturesInFlight;
+	/** Meshes being parsed or waiting to be committed, by path: loads prepared at the same time share one parse. */
+	TSharedPtr<TCEInFlight<CEAssetCacheDetail::FSharedMesh>, ESPMode::ThreadSafe> MeshesInFlight;
+	/** Workers: waits while more than ce.Cache.PendingMaxMB is held (see FCEPendingBudget::WaitForRoom). */
+	void WaitForPendingRoom() const;
+	/** Logs a load burst's peak pending bytes and shared decodes once nothing is pending (game thread). */
+	void LogPendingBurst();
+	mutable std::atomic<bool> bPendingGateLogged{false};
 
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInterface> LandscapeMaterial;
@@ -532,6 +572,21 @@ private:
 	/** The in-between render target of face tint bakes, by size. */
 	UPROPERTY(Transient)
 	TMap<int32, TObjectPtr<class UTextureRenderTarget2D>> TintScratch;
+	/** A face tint drawn while some of its textures weren't wholly in video memory: drawn again once they are. */
+	struct FPendingFaceTint
+	{
+		TWeakObjectPtr<class UTextureRenderTarget2D> Out;
+		TWeakObjectPtr<UObject> WorldContext;
+		TStrongObjectPtr<UObject> Face; // (UTexture)
+		TArray<TStrongObjectPtr<UObject>> Textures; // (UTexture2D, parallel to Layers)
+		TArray<FCETintLayer> Layers;
+		double Since = 0.0;
+	};
+	TArray<FPendingFaceTint> PendingFaceTints;
+	/** Draws Layers (LayerTextures, parallel) over Face into Out. */
+	void DrawFaceTint(UObject* WorldContext, class UTextureRenderTarget2D& Out, UTexture& Face, TConstArrayView<FCETintLayer> Layers, TConstArrayView<UTexture2D*> LayerTextures);
+	/** Draws pending face tints again whose textures are now wholly in video memory (from Trim, every frame). */
+	void UpdateFaceTints();
 
 	TSharedPtr<const FCEGameData> GameData;
 
@@ -591,6 +646,15 @@ private:
 	TMap<FString, TObjectPtr<USkeletalMesh>> MorphedMeshes;
 	TMap<FString, TSharedPtr<const struct FTriMorphs>> TriFiles;
 	TMap<FString, TSharedPtr<const struct FBodyTriMorphs>> BodyTriFiles;
+	/** What each skeletal mesh made here was built from (for ReshapeBodyMorphs); entries of meshes gone are trimmed. */
+	struct FSkeletalMeshSource
+	{
+		FString Model, Skeleton, MorphFile, ExpressionFile;
+		TArray<TPair<FString, float>> FaceMorphs;
+	};
+	TMap<TObjectKey<USkeletalMesh>, FSkeletalMeshSource> SkeletalMeshSources;
+	void NoteSkeletalMeshSource(USkeletalMesh* Mesh, const FString& Model, const FString& Skeleton, const FString& MorphFile,
+		TConstArrayView<TPair<FString, float>> FaceMorphs, const FString& ExpressionFile);
 	/** Builds a skeletal mesh from a model (GetSkeletalMesh's work). */
 	USkeletalMesh* BuildSkeletalMesh(const FCEActorModel& Model, const FCEActorModel& SkeletonModel, const FString& SkeletonPath,
 		const struct FTriMorphs* Expressions = nullptr);

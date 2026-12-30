@@ -1412,8 +1412,31 @@ void ACECharacter::AppearanceChanged(const FCEAppearance& Previous)
 {
 	FCEAppearance Same = Appearance;
 	Same.Overlays = Previous.Overlays;
-	if (HasBody() && !bBodyDirty && Same == Previous) bOverlaysDirty = true;
-	else bBodyDirty = true;
+	if (HasBody() && !bBodyDirty && Same == Previous) { bOverlaysDirty = true; return; }
+	// Only body sliders moved (SAM's Body Morphs, LooksMenu's body natives): the built parts are re-shaped in place,
+	// on the host and on clients (OnRep) alike, rather than the whole body built again for each step of a drag.
+	Same.BodyMorphs = Previous.BodyMorphs;
+	UCEWorldSubsystem* World = GetGameInstance() ? GetGameInstance()->GetSubsystem<UCEWorldSubsystem>() : nullptr;
+	UCEAssetCache* Cache = World ? World->GetAssetCache() : nullptr;
+	if (HasBody() && Same == Previous && Cache)
+	{
+		if (CVarBodyMorphs.GetValueOnGameThread())
+		{
+			// (As the look resolves them: a morph's values under each keyword add up.)
+			TArray<TPair<FString, float>> Summed;
+			for (const FCEBodyMorph& M : Appearance.BodyMorphs)
+			{
+				TPair<FString, float>* Sum = Summed.FindByPredicate([&](const TPair<FString, float>& P) { return P.Key.Equals(M.Name, ESearchCase::IgnoreCase); });
+				if (Sum) Sum->Value += M.Value; else Summed.Emplace(M.Name, M.Value);
+			}
+			Cache->ReshapeBodyMorphs(*this, WornModels, Summed);
+		}
+		FCEAppearance Morphed = Previous;
+		Morphed.BodyMorphs = Appearance.BodyMorphs;
+		if (!(Morphed == Appearance)) bOverlaysDirty = true; // (the overlays changed too: drawn again over the new shapes)
+		return;
+	}
+	bBodyDirty = true;
 }
 
 void ACECharacter::ServerSetAppearance_Implementation(const FCEAppearance& NewAppearance)
