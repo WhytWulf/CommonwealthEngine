@@ -63,6 +63,9 @@ static TAutoConsoleVariable<bool> CVarLod(TEXT("ce.Lod"), true, TEXT("Draw the w
 static TAutoConsoleVariable<FString> CVarLodRadii(TEXT("ce.Lod.Radii"), TEXT("16,48,128"),
 	TEXT("How far (cells) the 4-, 8- and 16-cell LOD chunks reach; 32-cell chunks cover the rest. Not in the game data; picked to match the game's look."));
 static TAutoConsoleVariable<bool> CVarLodObjects(TEXT("ce.Lod.Objects"), true, TEXT("Draw distant object LOD (.bto) as well as terrain."));
+static TAutoConsoleVariable<int32> CVarLodShadows(TEXT("ce.Lod.Shadows"), 1,
+	TEXT("What the distant LOD shadows from the sun and moon: 0 = nothing (a sun behind far hills still glints on water), 1 = terrain, ")
+	TEXT("2 = trees and buildings too while the light is low, within about 10 degrees of the horizon (at dawn about 3 to 4 ms more GPU time than 1)."));
 static TAutoConsoleVariable<int32> CVarLodObjectMinLevel(TEXT("ce.Lod.ObjectMinLevel"), 8,
 	TEXT("Finest object LOD level drawn (4 or 8). Level-4 object chunks are very dense (about 190k triangles each with the usual LOD packs), ")
 	TEXT("so by default the nearest ring draws the level-8 objects instead."));
@@ -700,6 +703,7 @@ void ACEExteriorActor::Tick(float DeltaSeconds)
 		UpdateLod(Center);
 		// LOD gets what's left of the frame budget (at least a little, so it's never starved).
 		ContinueLod(FMath::Max(T1 + Budget, FPlatformTime::Seconds() + (Focus ? 0.01 : 0.001)));
+		if (GetNetMode() != NM_DedicatedServer) UpdateLodShadows();
 	}
 	FlushLodMask();
 	if (!Focus && bViewed)
@@ -1034,7 +1038,7 @@ void ACEExteriorActor::ContinueLod(double Deadline)
 		{
 			continue;
 		}
-		auto Place = [&](const FString& Path, const FVector& Location) -> UStaticMeshComponent*
+		auto Place = [&](const FString& Path, const FVector& Location, bool bShadow) -> UStaticMeshComponent*
 		{
 			UStaticMesh* Mesh = Cache->FindMesh(Path);
 			if (!Mesh)
@@ -1045,16 +1049,31 @@ void ACEExteriorActor::ContinueLod(double Deadline)
 			Component->SetStaticMesh(Mesh);
 			Component->SetMobility(EComponentMobility::Static);
 			Component->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			Component->SetCastShadow(false);
+			// A chunk's water is part of its mesh, and would shadow itself and its bed.
+			if (FStaticMeshRenderData* Render = Mesh->GetRenderData(); Render && Render->LODResources.Num())
+			{
+				for (FStaticMeshSection& Section : Render->LODResources[0].Sections)
+				{
+					const UMaterialInterface* Material = Mesh->GetMaterial(Section.MaterialIndex);
+					if (Section.bCastShadow && Material && Material->GetShadingModels().HasShadingModel(MSM_SingleLayerWater))
+					{
+						Section.bCastShadow = false;
+					}
+				}
+			}
+			Component->SetCastShadow(bShadow);
+			// Without this, virtual shadow maps drop casters past the sun's DynamicShadowDistanceMovableLight.
+			Component->bCastFarShadow = true;
 			Component->SetupAttachment(RootComponent);
 			Component->SetWorldLocation(Location);
 			Component->RegisterComponent();
 			return Component;
 		};
 		// Terrain chunks are relative to their south-west corner; object chunks are in world space.
-		LodTerrain.Add(Chunk, Place(LodPath(Chunk, false), CEWorld::ToUnrealPosition(FVector3f(Chunk.Y * FFormDatabase::CellSize, Chunk.Z * FFormDatabase::CellSize, 0.f)) + SlotOrigin));
+		LodTerrain.Add(Chunk, Place(LodPath(Chunk, false), CEWorld::ToUnrealPosition(FVector3f(Chunk.Y * FFormDatabase::CellSize, Chunk.Z * FFormDatabase::CellSize, 0.f)) + SlotOrigin,
+			CVarLodShadows.GetValueOnGameThread() > 0));
 		const FIntVector ObjectChunk = LodObjectChunk(Chunk);
-		if (UStaticMeshComponent* Objects = ObjectChunk.X ? Place(LodPath(ObjectChunk, true), SlotOrigin) : nullptr)
+		if (UStaticMeshComponent* Objects = ObjectChunk.X ? Place(LodPath(ObjectChunk, true), SlotOrigin, bLodObjectShadows) : nullptr)
 		{
 			LodObjects.Add(Chunk, Objects);
 		}
@@ -1077,6 +1096,49 @@ void ACEExteriorActor::ContinueLod(double Deadline)
 			}
 		}
 	}
+}
+
+double ACEExteriorActor::WaveReach(float WindStrength)
+{
+	// As the water material moves its surface (WAVES_WPO in Scripts/CreateMaterials.py, WaveHeight 12): its four waves'
+	// shares of the height added up. Shallows have less.
+	constexpr double WaveHeight = 12.0, Shares = 1.0 + 0.55 + 0.32 + 0.18;
+	return WaveHeight * Shares * (0.25 + FMath::Max(0.f, WindStrength));
+}
+
+bool ACEExteriorActor::IsViewUnderwater(double Depth, double Reach, bool bNow)
+{
+	constexpr double Margin = 4.0; // (a floating body bobs)
+	return Depth > Reach + (bNow ? 0.0 : Margin);
+}
+
+bool ACEExteriorActor::LodObjectsCastShadows(int32 Mode, float LightHeight, bool bNow)
+{
+	// Past the loaded cells (at least 117 m) a 20 m tree only reaches a light under 10 degrees. Kept up to 12 once on,
+	// so it doesn't flip back and forth.
+	return Mode >= 2 && LightHeight < FMath::Sin(FMath::DegreesToRadians(bNow ? 12.f : 10.f));
+}
+
+void ACEExteriorActor::UpdateLodShadows()
+{
+	const int32 Mode = CVarLodShadows.GetValueOnGameThread();
+	bLodObjectShadows = LodObjectsCastShadows(Mode, float(-Sun->GetForwardVector().Z), bLodObjectShadows);
+	// A change recreates the chunk's render state: a few a frame.
+	int32 Left = 4;
+	auto Apply = [&Left](const TMap<FIntVector, TObjectPtr<UStaticMeshComponent>>& Map, bool bShadow)
+	{
+		for (const auto& Pair : Map)
+		{
+			if (Left <= 0) return;
+			if (Pair.Value && bool(Pair.Value->CastShadow) != bShadow)
+			{
+				Pair.Value->SetCastShadow(bShadow);
+				--Left;
+			}
+		}
+	};
+	Apply(LodTerrain, Mode > 0);
+	Apply(LodObjects, bLodObjectShadows);
 }
 
 void ACEExteriorActor::SetCellLoaded(const FIntPoint& Grid, bool bLoaded)
@@ -1130,7 +1192,9 @@ void ACEExteriorActor::UpdateSunWater(const FVector& Camera)
 	// How fast sunlight fades: the water type at the camera's cell, else the worldspace's.
 	const ACECellActor* Here = FindCellAt(Camera);
 	const FWaterType& Type = Here && Here->GetWaterHeight().IsSet() ? Here->GetWaterType() : DefaultWater;
-	SunWaterMaterial->SetScalarParameterValue(TEXT("Sigma"), CEData::WaterExtinctionPerMeter(Type));
+	// Seen from above, the water surface itself already fades what's below for the light's way down (single-layer water):
+	// the light function then only adds the other half.
+	SunWaterMaterial->SetScalarParameterValue(TEXT("Sigma"), CEData::WaterExtinctionPerMeter(Type) * (bUnderwater ? 1.f : 0.5f));
 	SunWaterMaterial->SetScalarParameterValue(TEXT("Caustics"), CVarCaustics.GetValueOnGameThread());
 	if (!bWaterMapDirty || !WaterMap->GetResource())
 	{
@@ -2577,7 +2641,7 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		UpdateVolumetricFog(Camera, bGloom, bSandStorm, Murky(Color(EWeatherColor::FogNear)) * FogBright * Dim, GetWorld()->GetDeltaSeconds());
 	}
 
-	// Underwater: when the camera is below the loaded cell water it stands in, the water type's underwater fog
+	// Underwater: when the camera is below the loaded cell water it stands in, and its waves, the water type's underwater fog
 	// replaces the air's. The game gives only its colour; its brightness follows the outdoor far fog (so it darkens
 	// at night and in storms), times ce.Water.UnderwaterBrightness.
 	{
@@ -2585,7 +2649,14 @@ void ACEExteriorActor::ApplySky(const FVector& Camera)
 		const FWaterType* UnderType = nullptr;
 		const bool bInWater = FindWaterAt(Camera, Surface, UnderType);
 		const bool bWasUnderwater = bUnderwater;
-		bUnderwater = bInWater && UnderType && CVarUnderwater.GetValueOnGameThread();
+		// Only a cell's own water has waves; placed water (ponds, creeks) lies flat.
+		double Reach = 0.0;
+		if (const TObjectPtr<ACECellActor>* Cell = bInWater ? Cells.Find(GridAt(Camera)) : nullptr; Cell && *Cell)
+		{
+			const TOptional<double> Level = (*Cell)->WaterSurfaceAt(Camera);
+			if (Level.IsSet() && FMath::IsNearlyEqual(Level.GetValue(), Surface, 0.1)) Reach = WaveReach(WindNowStrength);
+		}
+		bUnderwater = bInWater && UnderType && CVarUnderwater.GetValueOnGameThread() && IsViewUnderwater(Surface - Camera.Z, Reach, bUnderwater);
 		if (bUnderwater && !UnderwaterMaterial)
 		{
 			if (UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/CEWorld/Materials/M_CE_Underwater.M_CE_Underwater")))

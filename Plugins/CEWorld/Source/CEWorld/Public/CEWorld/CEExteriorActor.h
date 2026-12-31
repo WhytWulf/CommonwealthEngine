@@ -120,6 +120,15 @@ public:
 	FString DescribeDrifts() const;
 	/** Grid square (game units / 4096) of an Unreal-space position. */
 	static FIntPoint GridAt(const FVector& Location);
+	/** Whether distant trees and buildings cast shadows (ce.Lod.Shadows = Mode) under a light this high (the sine of its angle up). */
+	static bool LodObjectsCastShadows(int32 Mode, float LightHeight, bool bNow);
+	/** How far (cm) the waves of a cell's own water reach above and below its level in this wind. */
+	static double WaveReach(float WindStrength);
+	/**
+	 * Whether a camera this far (cm) below the water's level sees the underwater fog: only from below the waves' reach,
+	 * as in their troughs it's in the open. bNow: whether it does already (it starts a little deeper than it ends).
+	 */
+	static bool IsViewUnderwater(double Depth, double Reach, bool bNow);
 
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type Reason) override;
@@ -152,6 +161,8 @@ private:
 	void UpdateLod(const FIntPoint& Center);
 	/** Turns loaded LOD chunks into components until Deadline; drops unwanted chunks once nothing is loading. */
 	void ContinueLod(double Deadline);
+	/** Turns the LOD chunks' shadows on or off, a few a frame, as the light's height or ce.Lod.Shadows changes. */
+	void UpdateLodShadows();
 	void SetCellLoaded(const FIntPoint& Grid, bool bLoaded);
 	void FlushLodMask();
 	/** Weather record, read and decoded on first use (null if it isn't a weather). */
@@ -199,6 +210,7 @@ private:
 	TObjectPtr<UTexture2D> LodMask;
 	TArray<uint8> LodMaskData;
 	bool bLodMaskDirty = false;
+	bool bLodObjectShadows = false;
 
 	/** Water surface heights of the loaded cells round the camera (one texel per cell) for the sun's light function. */
 	static constexpr int32 WaterMapSize = 16;
@@ -327,7 +339,7 @@ private:
 	bool bLumenLook = false;
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> FogMaterial;
-	/** The underwater fog (M_CE_Underwater), weighted 1 while the camera is below a cell's water surface. */
+	/** The underwater fog (M_CE_Underwater), weighted 1 while the camera is under water (IsViewUnderwater). */
 	UPROPERTY(Transient)
 	TObjectPtr<UMaterialInstanceDynamic> UnderwaterMaterial;
 	bool bUnderwater = false;

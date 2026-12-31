@@ -533,9 +533,22 @@ ao = max(lerp(1.0, ao, Occ.x), Occ.y);
 return lerp(ao, 1.0, smoothstep(0.38, 0.46, edge));"""
 
 
-def add_sky_occlusion(m):
-    """Ambient occlusion from the roof capture (SKY_OCCLUSION)."""
-    node = custom(m, 0, 1100, SKY_OCCLUSION, ['N', 'P', 'Cap', 'Sky', 'Occ'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+def share_across_outputs(node, name, variables):
+    """Declare HLSL globals (Variables, 'static ...;' code) that this Custom node can write or read. For single-layer water:
+    the engine compiles each input of its water output node on its own, with a copy of every node behind it, so a value
+    that costs texture reads would be read again for each. The surface's own attributes are always evaluated first
+    (BasePassPixelShader.usf: CalcMaterialParameters, then EvaluateWaterVolumeLighting), so their nodes leave it in a global
+    and the water output's nodes pick it up. (The engine writes a node's defines out before its function, once per name:
+    the only way to put a declaration there.)"""
+    d = unreal.CustomDefine()
+    d.set_editor_property('define_name', name)
+    d.set_editor_property('define_value', '1\n' + variables)
+    node.set_editor_property('additional_defines', [d])
+
+
+def add_sky_occlusion(m, code=SKY_OCCLUSION):
+    """Ambient occlusion from the roof capture (SKY_OCCLUSION). Returns its node."""
+    node = custom(m, 0, 1100, code, ['N', 'P', 'Cap', 'Sky', 'Occ'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
     link(expr(m, unreal.MaterialExpressionVertexNormalWS, -300, 1150), '', node, 'N')
     link(expr(m, unreal.MaterialExpressionWorldPosition, -300, 1200), '', node, 'P')
     for pin, name, dy in (('Cap', 'SkyCapture', 1250), ('Occ', 'SkyOcclusion', 1300)):
@@ -544,6 +557,7 @@ def add_sky_occlusion(m):
         link(c, '', node, pin)
     link(expr(m, unreal.MaterialExpressionTextureObject, -300, 1350, texture=SKY_DEPTH), '', node, 'Sky')
     MEL.connect_material_property(node, '', unreal.MaterialProperty.MP_AMBIENT_OCCLUSION)
+    return node
 
 
 def add_look(m, base, normal, normal_out, factor, look):
@@ -1734,47 +1748,122 @@ def make_landscape():
 
 
 # Water surface: Unreal's single-layer water (depth absorption and refraction of what's under it), lit by the sun
-# and sky. Two layers of the water type's noise normal map, in world space so cells join up, scroll along Scroll.
-WATER_UV = """float2 uv = WorldXY * TileScale;
-return float4(uv + Time * Scroll, uv * 0.37 + Time * float2(-Scroll.y, Scroll.x) * 0.6);"""
-WATER_NORMAL = """float2 d = N1.xy + N2.xy; // normal-map samples arrive unpacked (-1..1)
+# and sky. The water type's noise normal map in world space (so cells join up), at several sizes, all carried by the
+# current: Flow = (velocity in cm/s, world xy; speed; how fast the type runs, 0..1, for white water). Each layer also
+# has a slow drift of its own, so still water keeps moving.
+WATER_UV_BROAD = """float2 q = P.xy;
+return float4((q - (Flow.xy * 0.8 + float2(9.0, 5.0)) * Time) * TileScale * 0.37,
+              (q - (Flow.xy + float2(-7.0, 12.0)) * Time) * TileScale);"""
+WATER_NORMAL = """float2 d = N1.xy * 0.7 + N2.xy * 0.9; // normal-map samples arrive unpacked (-1..1)
 return normalize(float3(d * Strength, 1));"""
-# Single-layer water optics: albedo (rgb) from the deep colour, total extinction per metre (w).
-WATER_OPTICS = """return float4(saturate(Deep * Scatter), Extinction);"""
+# Two-phase advection: ripples run faster near the banks, which would shear one scrolling texture without end. So two
+# copies each start afresh every CYCLE seconds, half a cycle apart and at a new place in the texture, and WAVES_PIXEL
+# blends them (WATER_PHASE) so that a copy is invisible when it restarts. Returns both copies' UVs.
+WATER_UV_PHASED = """float2 ph = Time / CYCLE + float2(0.0, 0.5);
+float2 start = floor(ph);
+ph -= start;
+float bank = saturate(1.0 - Depth / 250.0);
+float2 even = P.xy - (Flow.xy + float2(DRIFT)) * Time;
+float2 extra = Flow.xy * (0.6 * bank * CYCLE);
+float2 jump = float2(0.37, 0.71);
+return float4((even - extra * (ph.x - 0.5)) * TileScale * SIZE + frac(jump * start.x),
+              (even - extra * (ph.y - 0.5)) * TileScale * SIZE + frac(jump * start.y + 0.43));"""
+# (Repeats per TileScale, seconds, drift in cm/s) of the two phased layers.
+WATER_MEDIUM = (1.0, 7.0, '-7.0, 12.0')
+WATER_SMALL = (2.9, 4.0, '11.0, -8.0')
+# Fine ripples (xy) and white water's streaks (zw: stretched along the current).
+WATER_UV_FINE = """float2 along = Flow.z > 0.01 ? Flow.xy / Flow.z : float2(1.0, 0.0);
+float2 across = float2(-along.y, along.x);
+return float4((P.xy - (Flow.xy * 1.2 + float2(-13.0, -10.0)) * Time) * TileScale * 8.3,
+              (dot(P.xy, along) - Flow.z * 1.3 * Time) / 900.0, dot(P.xy, across) / 220.0);"""
+
+
+# How much sky the water sees (banks, piers and roofs hide it; trees aren't in the capture), as on every other surface but
+# with half the directions. Without it foam took the whole sky's light even where the ground beside it got little.
+# Left in WaterSky for the scattering and absorption (see share_across_outputs).
+WATER_OCCLUSION = SKY_OCCLUSION.replace('d < 8', 'd < 4').replace('0.785398', '1.570796').replace('return ', 'return CEWaterSky = ')
+# Written by the surface's nodes, read by the water output's: how much sky it sees, and the least thickness of water
+# (cm, along the view) that the creek bed's tint may be spread over.
+WATER_SHARED = ('CE_WATER_SHARED', 'static float CEWaterSky = 1.0;\nstatic float CEWaterBed = 1000000.0;')
+
+
+def water_phased(code, layer):
+    size, cycle, drift = layer
+    return code.replace('CYCLE', str(cycle)).replace('DRIFT', drift).replace('SIZE', str(size))
+
 
 # Waves: four Gerstner waves in fixed world directions (so a weather change doesn't swing them round), height from the
-# wind strength (MPC Wind.z) and calmed towards the shore by the water depth baked into TexCoord1.x (cm). Absolute
-# world position, so every cell (and every player) sees the same sea. Deep-water speed: c = sqrt(g / k).
+# wind strength (MPC Wind.z). Each calms where the water (depth baked into TexCoord1.x, cm) is shallow for its length,
+# so the long swell dies out first and short, choppy waves reach the shallows. Absolute world position, so every cell
+# (and every player) sees the same sea. Deep-water speed: c = sqrt(g / k).
 WAVES_COMMON = """
 const float2 D[4] = { float2(0.8, 0.6), float2(0.31, 0.95), float2(0.96, -0.28), float2(-0.45, 0.89) };
 const float L[4] = { 2300.0, 1150.0, 730.0, 470.0 };
 const float A[4] = { 1.0, 0.55, 0.32, 0.18 };
-float amp = Amp * (0.25 + Wind.z) * saturate(Depth / 500.0);
+float amp = Amp * (0.25 + Wind.z);
 """
 WAVES_WPO = WAVES_COMMON + """float3 off = 0;
 [unroll] for (int i = 0; i < 4; ++i)
 {
     float k = 6.2831853 / L[i];
     float f = k * (dot(D[i], P.xy) - sqrt(980.0 / k) * Time);
-    float a = A[i] * amp;
+    float a = A[i] * amp * saturate(Depth / (L[i] * 0.22));
     float q = 0.5 / (k * max(a, 0.01) * 4.0);
     off.xy += min(q, 1.0) * a * D[i] * cos(f);
     off.z += a * sin(f);
 }
 return off;"""
-# Pixel: wave normal (world space) with the water type's two scrolling noise normals on top, and foam: along the
-# shore (shallow depth) and on wave crests in strong wind, broken up by the noise. Returns (normal, foam).
+# Light through thin crests: when the sun is low and ahead, wave tops scatter more of it. Returns the extra (0 = none).
+WAVES_GLOW = WAVES_COMMON + """float h = 0;
+[unroll] for (int i = 0; i < 4; ++i)
+{
+    float k = 6.2831853 / L[i];
+    h += A[i] * saturate(Depth / (L[i] * 0.22)) * sin(k * (dot(D[i], P.xy) - sqrt(980.0 / k) * Time));
+}
+float3 sun = ResolvedView.DirectionalLightDirection.xyz; // towards the sun
+float low = saturate(1.0 - sun.z * 1.6) * saturate(sun.z * 12.0 + 0.3);
+float2 view = Rel.xy / max(length(Rel.xy), 1e-3);
+float ahead = saturate(dot(view, sun.xy / max(length(sun.xy), 1e-3)));
+ahead *= ahead;
+float crest = saturate(h * 0.6);
+return Strength * 4.0 * low * ahead * ahead * crest * crest * saturate(amp / 10.0);"""
+# Pixel: wave normal (world space) with the ripple layers on top, and foam: along the shore (shallow baked depth), on
+# wave crests in strong wind, where things stand in the water (contact), and white water. Returns (normal, foam).
+# The small, fine and streak layers are sampled only where they show (with the detail settings at 0, never).
+# Behind = scene depth behind the surface, SurfaceDepth = the surface's own (both along the view), Rel = the surface
+# from the camera. Contact foam gathers round what stands up out of the water, not where a gentle bank meets it (that is
+# the shore's) nor over what is wholly under it (a boot's toe): (1) the geometry seen through this pixel, if its face is
+# upright, near, and still there at the surface just behind this point; (2) four probes round the point, for sides and
+# backs that this pixel's ray misses. Gone by 60 m, where it would be thinner than a pixel.
 WAVES_PIXEL = WAVES_COMMON + """float3 n = float3(0, 0, 1);
 float h = 0;
 [unroll] for (int i = 0; i < 4; ++i)
 {
     float k = 6.2831853 / L[i];
     float f = k * (dot(D[i], P.xy) - sqrt(980.0 / k) * Time);
-    float a = A[i] * amp;
-    n.xy -= D[i] * (k * a) * cos(f);
-    h += a * sin(f) / max(amp, 0.01);
+    float a = A[i] * saturate(Depth / (L[i] * 0.22));
+    n.xy -= D[i] * (k * a * amp) * cos(f);
+    h += a * sin(f);
 }
-float2 d = N1.xy + N2.xy; // normal-map samples arrive unpacked (-1..1)
+// Ripples (normal-map samples arrive unpacked, -1..1). Two unrelated copies average flatter: scaled back up.
+float2 w = 1.0 - abs(2.0 * frac(Time / float2(MEDIUM_CYCLE, SMALL_CYCLE)) - 1.0);
+float2 medium = lerp(M1.xy, M0.xy, w.x) / sqrt(w.x * w.x + (1.0 - w.x) * (1.0 - w.x));
+float2 sx = ddx(SmallUV.xy), sy = ddy(SmallUV.xy), fx = ddx(FineUV.xy), fy = ddy(FineUV.xy), tx = ddx(FineUV.zw), ty = ddy(FineUV.zw);
+float smallAmount = Detail * 0.7 * saturate(1.4 - SurfaceDepth / 15000.0);
+float2 small = 0;
+[branch] if (smallAmount > 0.0)
+{
+    float2 s0 = UnpackNormalMap(Texture2DSampleGrad(NoiseMap, NoiseMapSampler, SmallUV.xy, sx, sy)).xy;
+    float2 s1 = UnpackNormalMap(Texture2DSampleGrad(NoiseMap, NoiseMapSampler, SmallUV.zw, sx, sy)).xy;
+    small = lerp(s1, s0, w.y) / sqrt(w.y * w.y + (1.0 - w.y) * (1.0 - w.y));
+}
+float fineAmount = Detail * 0.45 * saturate(1.3 - SurfaceDepth / 4500.0);
+float2 fine = 0;
+[branch] if (fineAmount > 0.0) fine = UnpackNormalMap(Texture2DSampleGrad(NoiseMap, NoiseMapSampler, FineUV.xy, fx, fy)).xy;
+float bank = saturate(1.0 - Depth / 250.0);
+// Narrow ripples are stronger near banks and in wind; each size fades out before it would shimmer.
+float chop = 1.0 + bank * (0.5 + Wind.z);
+float2 d = Broad.xy * 0.7 + medium * 0.9 + chop * (small * smallAmount + fine * fineAmount);
 // Rain: rings from drops landing on a 50 cm grid, each cell at its own time, two offset layers; as strong as the rain.
 float2 rip = 0;
 [unroll] for (int layer = 0; layer < 2; ++layer)
@@ -1805,14 +1894,82 @@ float4 sp[4] = { Sp0, Sp1, Sp2, Sp3 };
         d += v / max(r, 1e-3) * ring * 0.8;
     }
 }
-n = normalize(float3(n.xy + d * Strength, n.z));
-float breakup = saturate(0.5 + 0.9 * (N1.x * N2.y + N1.y - N2.x * 0.5));
+float breakup = saturate(0.5 + 0.9 * (medium.x * Broad.y + medium.y - Broad.x * 0.5));
+// What is behind the surface. (Derivatives are taken outside the branches, as they must be.)
+float3 toScene = Rel * max(Behind / max(SurfaceDepth, 1.0) - 1.0, 0.0);
+float3 seen = Rel + toScene;
+float3 seenFace = cross(ddx(seen), ddy(seen));
+float down = -toScene.z; // how far under the surface it is
+// The creek bed's tint is spread over the water in front of the bed here, but the engine multiplies it by the water at the
+// refracted place, which beside a rock just under the surface is several times deeper: a dark rim. So where the water
+// next to this pixel (or at the contact probes below) is over half as deep again, count two thirds of that instead.
+float thick = Behind - SurfaceDepth;
+float around = thick + abs(ddx(thick)) + abs(ddy(thick));
+// White water: a little in patches where the type runs fast over a bed close below, more where a placed surface drops.
+// It stops short of the water's edge, which would show as an outline.
+float3 face = cross(ddx(Rel), ddy(Rel));
+float drop = length(face.xy) / max(abs(face.z), 1e-6); // 0.18 = 10 degrees
+float steep = Fixed >= 0.0 ? saturate((drop - 0.12) * 2.5) * saturate(2.0 - SurfaceDepth / 8000.0) : 0.0;
+float bed = Fixed >= 0.0 ? down : Depth;
+float riffle = smoothstep(4.0, 15.0, bed) * (1.0 - smoothstep(25.0, 70.0, bed));
+float white = saturate(White * (Flow.w * 0.35 * riffle + 0.8 * steep));
+float rapids = 0.0;
+[branch] if (white > 0.02)
+{
+    float torn = UnpackNormalMap(Texture2DSampleGrad(NoiseMap, NoiseMapSampler, FineUV.zw, tx, ty)).x;
+    float streak = saturate(0.5 + 1.2 * (torn + 0.5 * medium.y));
+    float patch = saturate(0.5 + 1.2 * (Broad.x + 0.5 * medium.x));
+    rapids = saturate((0.6 * streak + 0.6 * patch + white - 1.2) * 2.2) * saturate(white * 1.5) * 0.85;
+}
+n = normalize(float3(n.xy + d * Strength * (1.0 + white), n.z));
+// The shore: a thin torn line at the waterline, never a solid one (it would draw the ground's triangles).
 float shore = saturate(1.0 - Depth / max(FoamDepth, 1.0));
-shore *= shore * step(-30.0, Depth);
+shore = shore * shore * step(-30.0, Depth);
+shore = saturate((breakup * 1.4 + shore - 1.4) * 2.0) * saturate(shore * 3.0) * 0.8;
 // Crests: only the highest peaks in strong wind, torn into streaks by the noise (else they read as round blobs).
 float crest = saturate((h - 1.4) * 1.5) * saturate(Wind.z * 1.5 - 0.8) * breakup * breakup;
-float foam = saturate(shore * (breakup * 1.3 - 0.25) + crest) * Foam;
-return float4(n, foam);"""
+float foam = saturate(shore + crest) * Foam;
+// Contact.
+float strength = Contact.x * saturate(2.0 - SurfaceDepth / 3000.0);
+[branch] if (strength > 0.0)
+{
+    // The foam breathes with the ripples.
+    float width = max(Contact.y, 1.0) * (0.55 + 0.6 * breakup + 0.2 * sin(Time * 1.3 + dot(P.xy, float2(0.021, 0.017))));
+    float through = length(toScene);
+    seenFace /= max(length(seenFace), 1e-6);
+    // Square to the face, then along the surface to where the two meet.
+    float upright = length(seenFace.xy);
+    float square = abs(dot(seenFace, toScene)) / max(upright, 0.1);
+    // (At outlines the face is nonsense and can read as touching: never nearer than a fifth of the way through.)
+    float apart = max(square, through * 0.2);
+    float near = saturate(1.0 - apart / width) * smoothstep(0.35, 0.75, upright);
+    float2 inward = seenFace.xy * (dot(seenFace, toScene) < 0.0 ? -1.0 : 1.0) / max(upright, 1e-3);
+    float hits = 0.0, pierces = 0.0;
+    float turn = (medium.x + medium.y) * 3.0;
+    [unroll] for (int j = 0; j < 5; ++j)
+    {
+        float2 dir;
+        sincos(turn + j * 1.5707963, dir.y, dir.x);
+        // The fifth looks just inside the face: hidden there means that it comes up through the surface.
+        float3 q = Rel + float3(j < 4 ? dir * (width * 0.6) : inward * (apart + 4.0), 0.0);
+        float4 clip = mul(float4(q + ResolvedView.TranslatedWorldCameraOrigin, 1.0), ResolvedView.TranslatedWorldToClip);
+        float2 uv = clip.xy / max(clip.w, 1.0) * View.ScreenPositionScaleBias.xy + View.ScreenPositionScaleBias.wz;
+        float z = MaterialExpressionSceneDepthWithoutWater(uv, 1e6);
+        // Something is there if it hides the probe, and isn't well above the water (a railing or a hand in front of
+        // the camera).
+        float above = q.z * (z / max(clip.w, 1.0)) - q.z;
+        float hit = step(z, clip.w) * saturate(1.5 - above / 30.0);
+        if (j < 4) { hits += hit; around = max(around, z - clip.w); }
+        else pierces = hit;
+    }
+    // (Over a gentle bank the probes only find the bank.)
+    near = max(near * pierces, saturate(hits * 0.5) * 0.7 * smoothstep(8.0, 30.0, down));
+    // Torn into patches even where it touches.
+    foam = max(foam, saturate((breakup * 1.4 + near - 1.4) * 2.5) * saturate(near * 3.0) * saturate(strength) * 0.8);
+}
+foam = max(foam, rapids);
+CEWaterBed = max(max(thick, min(around, 1000.0) / 1.5), 12.0);
+return float4(n, foam);""".replace('MEDIUM_CYCLE', str(WATER_MEDIUM[1])).replace('SMALL_CYCLE', str(WATER_SMALL[1]))
 
 
 # Sky dome: the weather's upper / horizon / lower colours by view height, a sun disc with glare, and stars at night.
@@ -2011,37 +2168,47 @@ def make_water(name='M_CE_Water', lod=False):
                   texture=MASKS), '', keep, 'Mask')
         MEL.connect_material_property(keep, '', unreal.MaterialProperty.MP_OPACITY_MASK)
     world = expr(m, unreal.MaterialExpressionWorldPosition, -1600, 0)
-    mask = expr(m, unreal.MaterialExpressionComponentMask, -1400, 0, r=True, g=True, b=False, a=False)
-    link(world, '', mask, '')
-    uvs = custom(m, -1100, 0, WATER_UV, ['WorldXY', 'TileScale', 'Time', 'Scroll'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
-    link(mask, '', uvs, 'WorldXY')
-    link(expr(m, unreal.MaterialExpressionScalarParameter, -1400, 150, parameter_name='TileScale', default_value=1.0 / 1500.0), '', uvs, 'TileScale')
-    link(expr(m, unreal.MaterialExpressionTime, -1400, 250), '', uvs, 'Time')
-    scroll = expr(m, unreal.MaterialExpressionVectorParameter, -1400, 350, parameter_name='Scroll', default_value=unreal.LinearColor(0.01, 0.02, 0, 0))
-    scroll_rg = expr(m, unreal.MaterialExpressionComponentMask, -1200, 350, r=True, g=True, b=False, a=False)
-    link(scroll, '', scroll_rg, '')
-    link(scroll_rg, '', uvs, 'Scroll')
-    uv1 = expr(m, unreal.MaterialExpressionComponentMask, -900, -100, r=True, g=True, b=False, a=False)
-    uv2 = expr(m, unreal.MaterialExpressionComponentMask, -900, 100, r=False, g=False, b=True, a=True)
-    link(uvs, '', uv1, '')
-    link(uvs, '', uv2, '')
-    samples = []
-    for i, uv in enumerate((uv1, uv2)):
-        # Sampled as linear colour: the game's water maps are plain RGB normal maps.
-        t = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, -700, -200 + 300 * i, parameter_name='Noise',
-                 texture=NORMAL, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
-        link(uv, '', t, 'UVs')
-        samples.append(t)
-    strength = expr(m, unreal.MaterialExpressionScalarParameter, -700, 400, parameter_name='NormalStrength', default_value=0.35)
+    time = expr(m, unreal.MaterialExpressionTime, -1400, 250)
+    tile = expr(m, unreal.MaterialExpressionScalarParameter, -1400, 150, parameter_name='TileScale', default_value=1.0 / 1500.0)
+    flow = expr(m, unreal.MaterialExpressionVectorParameter, -1400, 350, parameter_name='Flow', default_value=unreal.LinearColor(0, 0, 0, 0))
+
+    def layer_uvs(code, x, y, depth=None):
+        """The node of a two-UV code (xy, zw)."""
+        uvs = custom(m, x, y, code, ['P', 'Flow', 'Time', 'TileScale'] + (['Depth'] if depth else []),
+                     output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+        link(world, '', uvs, 'P')
+        link(flow, 'RGBA', uvs, 'Flow')
+        link(time, '', uvs, 'Time')
+        link(tile, '', uvs, 'TileScale')
+        if depth:
+            link(depth, '', uvs, 'Depth')
+        return uvs
+
+    def layers(code, x, y, depth=None):
+        """Two samples of the type's noise map, at the UVs that Code returns."""
+        uvs = layer_uvs(code, x, y, depth)
+        out = []
+        for i in range(2):
+            uv = expr(m, unreal.MaterialExpressionComponentMask, x + 200, y + 200 * i, r=i == 0, g=i == 0, b=i == 1, a=i == 1)
+            link(uvs, '', uv, '')
+            # Sampled as linear colour: the game's water maps are plain RGB normal maps.
+            t = expr(m, unreal.MaterialExpressionTextureSampleParameter2D, x + 400, y + 200 * i, parameter_name='Noise',
+                     texture=NORMAL, sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL)
+            link(uv, '', t, 'UVs')
+            out.append(t)
+        return out
+
+    strength = expr(m, unreal.MaterialExpressionScalarParameter, -700, 400, parameter_name='NormalStrength', default_value=0.35 if lod else 0.42)
     if lod:
         normal = custom(m, -300, 0, WATER_NORMAL, ['N1', 'N2', 'Strength'])
-        for i, t in enumerate(samples):
+        for i, t in enumerate(layers(WATER_UV_BROAD, -1100, 0)):
             link(t, 'RGB', normal, 'N%d' % (i + 1))
         link(strength, '', normal, 'Strength')
         MEL.connect_material_property(normal, '', unreal.MaterialProperty.MP_NORMAL)
         # Ice (the world weather's Winter): an opaque pale layer over the far water too.
         ice = ice_amount(m, -600, 300)
-        MEL.connect_material_property(custom(m, -300, 300, 'return lerp(0.04, 0.3, I);', ['I'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1, links={'I': ice}), '', unreal.MaterialProperty.MP_ROUGHNESS)
+        MEL.connect_material_property(custom(m, -300, 300, 'return lerp(0.14, 0.3, I);', ['I'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1, links={'I': ice}), '', unreal.MaterialProperty.MP_ROUGHNESS)
+        solid = ice
         MEL.connect_material_property(custom(m, -300, 400, 'return I * ICE_COLOR;'.replace('ICE_COLOR', ICE_COLOR), ['I'], links={'I': ice}), '', unreal.MaterialProperty.MP_BASE_COLOR)
         MEL.connect_material_property(ice, '', unreal.MaterialProperty.MP_OPACITY)
     else:
@@ -2051,11 +2218,11 @@ def make_water(name='M_CE_Water', lod=False):
         depth = custom(m, -1000, 1300, 'return FixedDepth >= 0 ? FixedDepth : UV.x;', ['UV', 'FixedDepth'],
                        output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
         link(expr(m, unreal.MaterialExpressionTextureCoordinate, -1200, 1300, coordinate_index=1), '', depth, 'UV')
-        link(expr(m, unreal.MaterialExpressionScalarParameter, -1200, 1350, parameter_name='FixedDepth', default_value=-1.0), '', depth, 'FixedDepth')
+        fixed = expr(m, unreal.MaterialExpressionScalarParameter, -1200, 1350, parameter_name='FixedDepth', default_value=-1.0)
+        link(fixed, '', depth, 'FixedDepth')
         wind = expr(m, unreal.MaterialExpressionCollectionParameter, -1200, 1400, collection=WIND_MPC)
         wind.set_editor_property('parameter_name', 'Wind')
         amp = expr(m, unreal.MaterialExpressionScalarParameter, -1200, 1500, parameter_name='WaveHeight', default_value=12.0)
-        time = expr(m, unreal.MaterialExpressionTime, -1200, 1600)
         wpo = custom(m, -500, 1300, WAVES_WPO, ['P', 'Depth', 'Wind', 'Amp', 'Time'])
         link(expr(m, unreal.MaterialExpressionWorldPosition, -1200, 1200), '', wpo, 'P')
         for pin_name, node in (('Depth', depth), ('Wind', wind), ('Amp', amp), ('Time', time)):
@@ -2063,9 +2230,11 @@ def make_water(name='M_CE_Water', lod=False):
         ice = ice_amount(m, -800, 1900)
         # Frozen water lies still.
         MEL.connect_material_property(custom(m, -300, 1300, 'return W * (1.0 - I);', ['W', 'I'], links={'W': wpo, 'I': ice}), '', unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
-        pix = custom(m, -300, 0, WAVES_PIXEL, ['P', 'Depth', 'Wind', 'Amp', 'Time', 'N1', 'N2', 'Strength', 'FoamDepth', 'Foam',
-                                               'Rain', 'Sp0', 'Sp1', 'Sp2', 'Sp3'],
+        pix = custom(m, -300, 0, WAVES_PIXEL, ['P', 'Depth', 'Wind', 'Amp', 'Time', 'Broad', 'M0', 'M1', 'NoiseMap', 'SmallUV', 'FineUV',
+                                               'Strength', 'FoamDepth', 'Foam', 'Rain', 'Sp0', 'Sp1', 'Sp2', 'Sp3',
+                                               'Rel', 'Behind', 'SurfaceDepth', 'Fixed', 'Flow', 'Contact', 'Detail', 'White'],
                      output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
+        share_across_outputs(pix, *WATER_SHARED)
         for pin, name in (('Rain', 'Surface'), ('Sp0', 'Splash0'), ('Sp1', 'Splash1'), ('Sp2', 'Splash2'), ('Sp3', 'Splash3')):
             c = expr(m, unreal.MaterialExpressionCollectionParameter, -700, 1700, collection=WEATHER_MPC)
             c.set_editor_property('parameter_name', name)
@@ -2073,9 +2242,30 @@ def make_water(name='M_CE_Water', lod=False):
         link(world, '', pix, 'P')
         for pin_name, node in (('Depth', depth), ('Wind', wind), ('Amp', amp), ('Time', time), ('Strength', strength)):
             link(node, '', pix, pin_name)
-        for i, t in enumerate(samples):
-            link(t, 'RGB', pix, 'N%d' % (i + 1))
-        link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 500, parameter_name='FoamDepth', default_value=80.0), '', pix, 'FoamDepth')
+        # The broad layer's node samples two; here the second is the phased medium layer's instead.
+        broad = layers(WATER_UV_BROAD, -1900, 0)[0]
+        m0, m1 = layers(water_phased(WATER_UV_PHASED, WATER_MEDIUM), -1900, 300, depth)
+        for pin_name, t in (('Broad', broad), ('M0', m0), ('M1', m1)):
+            link(t, 'RGB', pix, pin_name)
+        # The rest WAVES_PIXEL samples itself, where they show.
+        link(layer_uvs(water_phased(WATER_UV_PHASED, WATER_SMALL), -1900, 600, depth), '', pix, 'SmallUV')
+        link(layer_uvs(WATER_UV_FINE, -1900, 900), '', pix, 'FineUV')
+        link(expr(m, unreal.MaterialExpressionTextureObjectParameter, -700, 0, parameter_name='Noise', texture=NORMAL,
+                  sampler_type=unreal.MaterialSamplerType.SAMPLERTYPE_NORMAL), '', pix, 'NoiseMap')
+        rel = expr(m, unreal.MaterialExpressionWorldPosition, -700, 1800,
+                   world_position_shader_offset=unreal.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE)
+        surface_depth = expr(m, unreal.MaterialExpressionPixelDepth, -700, 1950)
+        # Everything opaque behind the surface: terrain, rocks, boats, characters. (Nothing there, or a pass without it: far.)
+        behind_depth = expr(m, unreal.MaterialExpressionSceneDepthWithoutWater, -700, 1900, fallback_depth=1000000.0)
+        for pin_name, node in (('Rel', rel), ('Behind', behind_depth), ('SurfaceDepth', surface_depth), ('Fixed', fixed)):
+            link(node, '', pix, pin_name)
+        link(flow, 'RGBA', pix, 'Flow')
+        # Contact: (strength, width in cm).
+        link(expr(m, unreal.MaterialExpressionVectorParameter, -700, 600, parameter_name='ContactFoam',
+                  default_value=unreal.LinearColor(1, 16, 0, 0)), 'RGBA', pix, 'Contact')
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 650, parameter_name='Detail', default_value=1.0), '', pix, 'Detail')
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 700, parameter_name='WhiteWater', default_value=1.0), '', pix, 'White')
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 500, parameter_name='FoamDepth', default_value=35.0), '', pix, 'FoamDepth')
         link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 550, parameter_name='Foam', default_value=1.0), '', pix, 'Foam')
         n = expr(m, unreal.MaterialExpressionComponentMask, 0, -100, r=True, g=True, b=True, a=False)
         foam = expr(m, unreal.MaterialExpressionComponentMask, 0, 100, r=False, g=False, b=False, a=True)
@@ -2085,25 +2275,56 @@ def make_water(name='M_CE_Water', lod=False):
         MEL.connect_material_property(custom(m, 200, -100, 'return normalize(lerp(N, float3(0, 0, 1), I * 0.85));', ['N', 'I'], links={'N': n, 'I': ice}),
                                       '', unreal.MaterialProperty.MP_NORMAL)
         # Foam: an opaque, rough, white layer over the water (single-layer water blends to it by Opacity).
-        MEL.connect_material_property(custom(m, 200, 200, 'return lerp(F * float3(0.75, 0.75, 0.72), ICE_COLOR, I);'.replace('ICE_COLOR', ICE_COLOR),
+        MEL.connect_material_property(custom(m, 200, 200, 'return lerp(F * float3(0.5, 0.5, 0.48), ICE_COLOR, I);'.replace('ICE_COLOR', ICE_COLOR),
                                              ['F', 'I'], links={'F': foam, 'I': ice}), '', unreal.MaterialProperty.MP_BASE_COLOR)
-        MEL.connect_material_property(custom(m, 200, 350, 'return lerp(lerp(0.04, 0.7, F), 0.3, I);', ['F', 'I'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1,
-                                             links={'F': foam, 'I': ice}), '', unreal.MaterialProperty.MP_ROUGHNESS)
-        MEL.connect_material_property(custom(m, 200, 450, 'return max(F, I);', ['F', 'I'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1,
-                                             links={'F': foam, 'I': ice}), '', unreal.MaterialProperty.MP_OPACITY)
+        # Rougher with distance, standing in for the ripples too small to see there: they spread the sun's glitter
+        # into a broad path (without them it shrank to a thin, dim line).
+        MEL.connect_material_property(custom(m, 200, 350, 'return lerp(lerp(0.05 + 0.09 * sqrt(saturate(Z / 20000.0)), 0.7, F), 0.3, I);',
+                                             ['F', 'I', 'Z'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                                             links={'F': foam, 'I': ice, 'Z': surface_depth}), '', unreal.MaterialProperty.MP_ROUGHNESS)
+        solid = custom(m, 200, 450, 'return max(F, I);', ['F', 'I'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                       links={'F': foam, 'I': ice})
+        MEL.connect_material_property(solid, '', unreal.MaterialProperty.MP_OPACITY)
+        glow = custom(m, -400, 1100, WAVES_GLOW, ['P', 'Depth', 'Wind', 'Amp', 'Time', 'Rel', 'Strength'],
+                      output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+        for pin_name, node in (('P', world), ('Depth', depth), ('Wind', wind), ('Amp', amp), ('Time', time), ('Rel', rel)):
+            link(node, '', glow, pin_name)
+        link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 1100, parameter_name='CrestLight', default_value=1.0), '', glow, 'Strength')
+    # Water reflects 2% head on (index 1.33, which also sets the refraction); foam and ice like other surfaces. Less
+    # under trees and roofs: what screen-space reflections miss falls back to the open sky.
+    if lod:
+        MEL.connect_material_property(custom(m, 200, 550, 'return lerp(0.255, 0.5, S);', ['S'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1,
+                                             links={'S': solid}), '', unreal.MaterialProperty.MP_SPECULAR)
+    else:
+        sky = add_sky_occlusion(m, WATER_OCCLUSION)
+        share_across_outputs(sky, *WATER_SHARED)
+        MEL.connect_material_property(custom(m, 200, 550, 'return lerp(0.255, 0.5, S) * lerp(0.35, 1.0, O);', ['S', 'O'],
+                                             output=unreal.CustomMaterialOutputType.CMOT_FLOAT1, links={'S': solid, 'O': sky}),
+                                      '', unreal.MaterialProperty.MP_SPECULAR)
     out = expr(m, unreal.MaterialExpressionSingleLayerWaterMaterialOutput, 0, 600)
-    # Optics from the water type: Extinction (per metre, from its fog depth: the bottom fades out over it), the deep
-    # colour as the water's own colour (albedo, so dark types stay dark), and SurfaceOpacity (its shallow alpha) clouding
-    # even shallow water.
-    deep = expr(m, unreal.MaterialExpressionVectorParameter, -700, 850, parameter_name='DeepColor', default_value=unreal.LinearColor(0.028, 0.03, 0.022, 1))
-    optics = custom(m, -400, 700, WATER_OPTICS, ['Deep', 'Scatter', 'Extinction'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT4)
-    link(deep, '', optics, 'Deep')
-    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 750, parameter_name='ScatterScale', default_value=2.0), '', optics, 'Scatter')
-    link(expr(m, unreal.MaterialExpressionScalarParameter, -700, 1000, parameter_name='Extinction', default_value=0.5), '', optics, 'Extinction')
-    scatter = custom(m, -150, 650, 'return O.w * O.rgb;', ['O'])
-    absorb = custom(m, -150, 750, 'return O.w * (1.0 - O.rgb);', ['O'])
-    link(optics, '', scatter, 'O')
-    link(optics, '', absorb, 'O')
+    # Optics from the water type (UCEAssetCache::WaterOptics): Scattering and Absorption per metre, PhaseG how far
+    # sunlight carries on forwards; SurfaceOpacity (its shallow alpha) clouds even shallow water. The engine's
+    # coefficients are per centimetre.
+    scattering = expr(m, unreal.MaterialExpressionVectorParameter, -700, 850, parameter_name='Scattering', default_value=unreal.LinearColor(0.02, 0.03, 0.02, 0))
+    absorption = expr(m, unreal.MaterialExpressionVectorParameter, -700, 1000, parameter_name='Absorption', default_value=unreal.LinearColor(0.5, 0.4, 0.5, 0))
+    if lod:
+        scatter = custom(m, -150, 650, 'return S * 0.01;', ['S'], links={'S': scattering})
+    else:
+        # The engine gives the scattered light no occlusion, so what the sky's share loses is absorbed instead (by the
+        # square root: sunlight shares the coefficient). The crests' glow goes with it.
+        scatter = custom(m, -150, 650, 'return S * 0.01 * sqrt(CEWaterSky) * (1.0 + G * float3(0.6, 1.2, 1.1));', ['S', 'G'],
+                         links={'S': scattering, 'G': glow})
+        share_across_outputs(scatter, *WATER_SHARED)
+    if lod:
+        absorb = custom(m, -150, 750, 'return A * 0.01;', ['A'], links={'A': absorption})
+    else:
+        # Bed: the loss of a wet, green stream bed (UCEAssetCache::WaterBedTint; none but on creeks), as an optical depth
+        # whatever the water's own. Spread over the water in front of the bed, growing from nothing at the edge to all of it
+        # from 12 cm on. (Not by ColorScaleBehindWater: the engine fades that in over 50 cm, deeper than a creek.)
+        bed = expr(m, unreal.MaterialExpressionVectorParameter, -700, 1150, parameter_name='BedTint', default_value=unreal.LinearColor(0, 0, 0, 0))
+        absorb = custom(m, -150, 750, 'return (A + S * (1.0 - sqrt(CEWaterSky))) * 0.01 + Bed / CEWaterBed;', ['A', 'S', 'Bed'],
+                        links={'A': absorption, 'S': scattering, 'Bed': bed})
+        share_across_outputs(absorb, *WATER_SHARED)
     behind = custom(m, -150, 850, 'return 1.0 - saturate(A);', ['A'], output=unreal.CustomMaterialOutputType.CMOT_FLOAT1)
     link(expr(m, unreal.MaterialExpressionScalarParameter, -400, 900, parameter_name='SurfaceOpacity', default_value=0.0), '', behind, 'A')
     pins = MEL.get_material_expression_input_names(out) if hasattr(MEL, 'get_material_expression_input_names') else []
@@ -2115,6 +2336,7 @@ def make_water(name='M_CE_Water', lod=False):
         return names[0]
     link(scatter, '', out, pin('Scattering Coefficients', 'ScatteringCoefficients'))
     link(absorb, '', out, pin('Absorption Coefficients', 'AbsorptionCoefficients'))
+    link(expr(m, unreal.MaterialExpressionScalarParameter, -400, 1000, parameter_name='PhaseG', default_value=0.2), '', out, pin('PhaseG', 'Phase G'))
     link(behind, '', out, pin('ColorScaleBehindWater', 'Color Scale Behind Water'))
     MEL.layout_material_expressions(m)
     MEL.recompile_material(m)

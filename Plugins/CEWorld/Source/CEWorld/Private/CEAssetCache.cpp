@@ -2741,10 +2741,23 @@ static TAutoConsoleVariable<float> CVarWaterTileCm(TEXT("ce.Water.TileCm"), 1500
 static TAutoConsoleVariable<float> CVarWaterScrollScale(TEXT("ce.Water.ScrollScale"), 0.02f,
 	TEXT("Water noise scroll speed: the water type's NAM0 direction times this, in texture repeats per second. Tuned by eye."));
 
-static TAutoConsoleVariable<float> CVarWaterScatter(TEXT("ce.Water.Scatter"), 2.f,
-	TEXT("How strongly water scatters its shallow colour back (murkiness). Tuned by eye against the game."));
+static TAutoConsoleVariable<float> CVarWaterScatter(TEXT("ce.Water.Scatter"), 1.f,
+	TEXT("How strongly water scatters light back: cloudy where the water type is murky, faint where it's clear (0 = none, only darkening)."));
 static TAutoConsoleVariable<float> CVarWaterClarity(TEXT("ce.Water.Clarity"), 1.f,
-	TEXT("Scales how far you see into water: 1 = the bottom fades out over the water type's fog depth. Applies to newly made water materials."));
+	TEXT("Scales how far you see into water: 1 = the bottom fades out over the water type's fog depth."));
+static TAutoConsoleVariable<float> CVarWaterCrestLight(TEXT("ce.Water.CrestLight"), 1.f,
+	TEXT("Low sunlight glowing through wave crests when looking towards it (0 = off)."));
+static TAutoConsoleVariable<float> CVarWaterContactFoam(TEXT("ce.Water.ContactFoam"), 1.f,
+	TEXT("Foam where rocks, posts, boats and people meet the water, 0..1 (0 = off, and costs nothing)."));
+static TAutoConsoleVariable<float> CVarWaterContactFoamWidth(TEXT("ce.Water.ContactFoamWidth"), 16.f,
+	TEXT("How far contact foam reaches from what it surrounds (cm)."));
+static TAutoConsoleVariable<float> CVarWaterDetail(TEXT("ce.Water.Detail"), 1.f,
+	TEXT("Strength of the small and fine ripples on water (0 = only the broad ones, and three noise samples a pixel fewer)."));
+static TAutoConsoleVariable<float> CVarWaterWhiteWater(TEXT("ce.Water.WhiteWater"), 1.f,
+	TEXT("White water where a current runs fast over shallows or down a slope (0 = off)."));
+
+static TAutoConsoleVariable<float> CVarWaterCreekTint(TEXT("ce.Water.CreekTint"), 1.f,
+	TEXT("How much a creek's bed is darkened and greened by the water over it (0 = not at all). Only placed creeks: rivers, lakes and the sea aren't changed."));
 
 bool UCEAssetCache::IsSoftGround(const FString& Diffuse)
 {
@@ -2807,6 +2820,45 @@ bool UCEAssetCache::IsWaterSlot(FName Slot)
 static TAutoConsoleVariable<float> CVarWaterPlacedDepth(TEXT("ce.Water.PlacedDepth"), 1000.f,
 	TEXT("Depth (cm) placed water meshes (ponds, creeks) are treated as having: they carry no depth, so no shore foam. Tuned by eye."));
 
+FCEWaterOptics UCEAssetCache::WaterOptics(const FWaterType& Type, float Clarity, float Scatter)
+{
+	// Our model; the game only gives colours and a fog depth. Murkiness: 1 when you see 1.5 m or less, 0 from 20 m (the ocean).
+	const float Visibility = CEData::WaterVisibilityMeters(Type, Clarity);
+	const float Murk = 1.f - FMath::Clamp(FMath::Loge(Visibility / 1.5f) / FMath::Loge(20.f / 1.5f), 0.f, 1.f);
+	// What fades first: silt and peat take blue, clear water takes red (only mildly, or pale rock under it turns turquoise).
+	const FVector3f Weights = FMath::Lerp(CEData::WaterChannelWeights(Type), FVector3f(1.3f, 0.85f, 0.85f), 0.7f * (1.f - Murk));
+	// From above you see less far than from within: past 10 m the clearest waters gain little (the ocean's 20 m is 13).
+	const float FromAbove = Visibility > 10.f ? 10.f + (Visibility - 10.f) * 0.3f : Visibility;
+	const FVector3f Extinction = Weights * CEData::WaterExtinctionPerMeter(Type, Clarity) * (Visibility / FromAbove);
+	// The colour scattered back: the deep colour, towards the shallow one with silt in it and towards blue-green without.
+	// Murky water sends back more of it (cloudy) and more evenly; clear water carries sunlight on forwards.
+	const FLinearColor Deep = FLinearColor::FromSRGBColor(Type.DeepColor), Shallow = FLinearColor::FromSRGBColor(Type.ShallowColor);
+	const FLinearColor Color = FMath::Lerp(Deep, Shallow, 0.5f * Murk) * FMath::Lerp(FLinearColor(0.8f, 1.f, 1.05f), FLinearColor::White, Murk);
+	const float Gain = FMath::Lerp(2.5f, 4.f, Murk) * FMath::Max(Scatter, 0.f);
+	const FVector3f Albedo(FMath::Clamp(Color.R * Gain, 0.f, 0.9f), FMath::Clamp(Color.G * Gain, 0.f, 0.9f), FMath::Clamp(Color.B * Gain, 0.f, 0.9f));
+	FCEWaterOptics Out;
+	Out.Scattering = Albedo * Extinction;
+	Out.Absorption = Extinction - Out.Scattering;
+	Out.PhaseG = FMath::Lerp(0.35f, 0.15f, Murk);
+	return Out;
+}
+
+FLinearColor UCEAssetCache::WaterFlow(const FWaterType& Type, float CmPerSecond)
+{
+	// Game X east, Y north; Unreal world Y is south. Vanilla speeds: lakes 0.3-0.5, the ocean 0.48, wide rivers 0.43,
+	// Sanctuary's creek 0.86: only faster than the big waters counts as fast.
+	const float Speed = Type.Scroll.Size();
+	return FLinearColor(Type.Scroll.X * CmPerSecond, -Type.Scroll.Y * CmPerSecond, Speed * CmPerSecond, FMath::SmoothStep(0.5f, 1.f, Speed));
+}
+
+FLinearColor UCEAssetCache::WaterBedTint(const FWaterType& Type, bool bPlaced, float Strength)
+{
+	// Tuned by eye: about half the light comes back, a little more of the green (the engine counts the way down too).
+	// None up to the pace of rivers and lakes, all of it a little below the Sanctuary creeks' 0.84 and 0.86.
+	const float Creek = bPlaced ? FMath::SmoothStep(0.5f, 0.8f, Type.Scroll.Size()) : 0.f;
+	return FLinearColor(0.64f, 0.48f, 0.62f, 0.f) * (Creek * FMath::Max(Strength, 0.f));
+}
+
 UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type, bool bLod, bool bPlaced)
 {
 	const FString Key = Type.EditorId + TEXT("|") + Type.NoiseTextures[0] + (bLod ? TEXT("|lod") : TEXT("")) + (bPlaced ? TEXT("|placed") : TEXT(""));
@@ -2821,23 +2873,13 @@ UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type, bool
 		return WaterMaterials.Add(Key, UMaterial::GetDefaultMaterial(MD_Surface));
 	}
 	UMaterialInstanceDynamic* Material = UMaterialInstanceDynamic::Create(Base, this);
-	Material->SetVectorParameterValue(TEXT("DeepColor"), FLinearColor::FromSRGBColor(Type.DeepColor));
-	const float Scroll = CVarWaterScrollScale.GetValueOnGameThread();
-	// Game X east, Y north; Unreal world Y is south.
-	Material->SetVectorParameterValue(TEXT("Scroll"), FLinearColor(Type.Scroll.X * Scroll, -Type.Scroll.Y * Scroll, 0, 0));
-	Material->SetScalarParameterValue(TEXT("ScatterScale"), CVarWaterScatter.GetValueOnGameThread());
-	// The bottom fades out over the type's fog depth; its shallow alpha clouds even shallow water.
-	Material->SetScalarParameterValue(TEXT("Extinction"), CEData::WaterExtinctionPerMeter(Type, CVarWaterClarity.GetValueOnGameThread()));
-	Material->SetScalarParameterValue(TEXT("SurfaceOpacity"), Type.ShallowAlpha);
-	Material->SetScalarParameterValue(TEXT("TileScale"), 1.f / FMath::Max(1.f, CVarWaterTileCm.GetValueOnGameThread()));
 	if (UTexture2D* Noise = FindTexture(Type.NoiseTextures[0]))
 	{
 		Material->SetTextureParameterValue(TEXT("Noise"), Noise);
 	}
 	if (bPlaced && !bLod)
 	{
-		// No depth channel and often small or indoors: flat (the flow still shows in the scrolling noise).
-		Material->SetScalarParameterValue(TEXT("FixedDepth"), CVarWaterPlacedDepth.GetValueOnGameThread());
+		// No depth channel and often small or indoors: flat (the flow still shows in the ripples).
 		Material->SetScalarParameterValue(TEXT("WaveHeight"), 0.f);
 		Material->SetScalarParameterValue(TEXT("Foam"), 0.f);
 	}
@@ -2846,8 +2888,59 @@ UMaterialInterface* UCEAssetCache::GetWaterMaterial(const FWaterType& Type, bool
 		Material->SetTextureParameterValue(TEXT("LoadedCells"), LodMask);
 		Material->SetVectorParameterValue(TEXT("MaskInfo"), LodMaskInfo);
 	}
+	const FWaterLook& Look = WaterLooks.Add(Key, FWaterLook{ Type, bLod, bPlaced });
+	ApplyWaterLook(*Material, Look);
 	return WaterMaterials.Add(Key, Material);
 }
+
+void UCEAssetCache::ApplyWaterLook(UMaterialInstanceDynamic& Material, const FWaterLook& Look)
+{
+	const FWaterType& Type = Look.Type;
+	const float TileCm = FMath::Max(1.f, CVarWaterTileCm.GetValueOnGameThread());
+	const FLinearColor Flow = WaterFlow(Type, CVarWaterScrollScale.GetValueOnGameThread() * TileCm);
+	const FCEWaterOptics Optics = WaterOptics(Type, CVarWaterClarity.GetValueOnGameThread(), CVarWaterScatter.GetValueOnGameThread());
+	Material.SetScalarParameterValue(TEXT("TileScale"), 1.f / TileCm);
+	Material.SetVectorParameterValue(TEXT("Flow"), Flow);
+	Material.SetVectorParameterValue(TEXT("Scattering"), FLinearColor(Optics.Scattering.X, Optics.Scattering.Y, Optics.Scattering.Z, 0.f));
+	Material.SetVectorParameterValue(TEXT("Absorption"), FLinearColor(Optics.Absorption.X, Optics.Absorption.Y, Optics.Absorption.Z, 0.f));
+	Material.SetScalarParameterValue(TEXT("PhaseG"), Optics.PhaseG);
+	Material.SetScalarParameterValue(TEXT("SurfaceOpacity"), Type.ShallowAlpha);
+	if (Look.bLod) return; // distant water has none of the rest
+	// Still ponds only gather a thin line of scum; troughs and basins (you can't see a metre into them) nothing.
+	float Contact = FMath::Clamp(CVarWaterContactFoam.GetValueOnGameThread(), 0.f, 1.f);
+	if (Look.bPlaced) Contact *= CEData::WaterVisibilityMeters(Type) < 1.f ? 0.f : FMath::Lerp(0.35f, 1.f, Flow.A);
+	Material.SetVectorParameterValue(TEXT("ContactFoam"), FLinearColor(Contact, FMath::Max(CVarWaterContactFoamWidth.GetValueOnGameThread(), 1.f), 0.f, 0.f));
+	Material.SetScalarParameterValue(TEXT("Detail"), FMath::Max(CVarWaterDetail.GetValueOnGameThread(), 0.f));
+	Material.SetScalarParameterValue(TEXT("WhiteWater"), FMath::Max(CVarWaterWhiteWater.GetValueOnGameThread(), 0.f));
+	Material.SetVectorParameterValue(TEXT("BedTint"), WaterBedTint(Type, Look.bPlaced, CVarWaterCreekTint.GetValueOnGameThread()));
+	Material.SetScalarParameterValue(TEXT("CrestLight"), FMath::Max(CVarWaterCrestLight.GetValueOnGameThread(), 0.f));
+	if (Look.bPlaced) Material.SetScalarParameterValue(TEXT("FixedDepth"), FMath::Max(CVarWaterPlacedDepth.GetValueOnGameThread(), 0.f));
+}
+
+void UCEAssetCache::RefreshWaterLooks()
+{
+	for (const TPair<FString, FWaterLook>& P : WaterLooks)
+	{
+		const TObjectPtr<UMaterialInterface>* Found = WaterMaterials.Find(P.Key);
+		if (UMaterialInstanceDynamic* Material = Found ? Cast<UMaterialInstanceDynamic>(Found->Get()) : nullptr) ApplyWaterLook(*Material, P.Value);
+	}
+}
+
+/** Called after any console variable changes: water already drawn follows its own settings at once. */
+static void OnWaterSettings()
+{
+	static TArray<float> Last;
+	TArray<float> Now;
+	for (TAutoConsoleVariable<float>* V : { &CVarWaterTileCm, &CVarWaterScrollScale, &CVarWaterScatter, &CVarWaterClarity, &CVarWaterCrestLight, &CVarWaterContactFoam,
+		&CVarWaterContactFoamWidth, &CVarWaterDetail, &CVarWaterWhiteWater, &CVarWaterPlacedDepth, &CVarWaterCreekTint })
+	{
+		Now.Add((*V)->GetFloat());
+	}
+	if (Now == Last) return;
+	Last = MoveTemp(Now);
+	for (TObjectIterator<UCEAssetCache> It; It; ++It) It->RefreshWaterLooks();
+}
+static FAutoConsoleVariableSink WaterSettingsSink(FConsoleCommandDelegate::CreateStatic(&OnWaterSettings));
 
 static TAutoConsoleVariable<float> CVarLandTexturesPerCell(TEXT("ce.Landscape.TexturesPerCell"), 12.f,
 	TEXT("How many times terrain textures repeat across an exterior cell (4096 units). Applies to cells loaded afterwards."));

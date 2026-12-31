@@ -222,6 +222,15 @@ struct FCEMirrorPlane
 	double Radius = 0.0;
 };
 
+/** How a water type treats light, per metre and channel (single-layer water). */
+struct FCEWaterOptics
+{
+	FVector3f Scattering = FVector3f::ZeroVector;
+	FVector3f Absorption = FVector3f::ZeroVector;
+	/** Phase function's g: 0 = scatters evenly, towards 1 = sunlight carries on forwards. */
+	float PhaseG = 0.f;
+};
+
 UCLASS()
 class CEWORLD_API UCEAssetCache : public UObject
 {
@@ -274,6 +283,20 @@ public:
 	 * bPlaced: for placed water meshes (ponds, creeks, puddles), which have no depth channel: flat, no shore foam.
 	 */
 	UMaterialInterface* GetWaterMaterial(const FWaterType& Type, bool bLod = false, bool bPlaced = false);
+	/**
+	 * A water type's optics from its colours and fog depth (our model): murky types cloudy in their shallow colour, clear
+	 * ones blue-green, dark ones dark. Scattering plus absorption fade the bottom out over WaterVisibilityMeters.
+	 */
+	static FCEWaterOptics WaterOptics(const FWaterType& Type, float Clarity = 1.f, float Scatter = 1.f);
+	/** Which way a water type runs: (velocity in cm/s, Unreal world xy; speed in cm/s; how fast, 0..1, for white water). */
+	static FLinearColor WaterFlow(const FWaterType& Type, float CmPerSecond);
+	/**
+	 * What a creek's wet, green bed takes from the light that comes back off it, as optical depths (red, green, blue; our
+	 * model): creeks are too shallow for their own water to darken anything. Only placed water that runs fast; else zero.
+	 */
+	static FLinearColor WaterBedTint(const FWaterType& Type, bool bPlaced, float Strength);
+	/** Sets the ce.Water.* settings on every water material made so far. */
+	void RefreshWaterLooks();
 	/**
 	 * Placed water meshes' water surfaces (BSWaterShaderProperty) get material slots named W<shape>; the placing
 	 * object's water type decides their material (see GetWaterMaterial), so set it per component.
@@ -556,6 +579,15 @@ private:
 	FWaterType LodWater;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UMaterialInterface>> WaterMaterials;
+	/** What each water material was made for (same keys), to set it again when a setting changes. */
+	struct FWaterLook
+	{
+		FWaterType Type;
+		bool bLod = false;
+		bool bPlaced = false;
+	};
+	TMap<FString, FWaterLook> WaterLooks;
+	static void ApplyWaterLook(UMaterialInstanceDynamic& Material, const FWaterLook& Look);
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UStaticMesh>> PosedMeshes;
 	UPROPERTY(Transient)

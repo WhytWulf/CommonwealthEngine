@@ -5121,7 +5121,7 @@ UInstancedSkinnedMeshComponent* ACECellActor::GetFoliageComponent(USkeletalMesh*
 	UCEAssetCache* Cache = Subsystem ? Subsystem->GetAssetCache() : nullptr;
 	Foliage = NewObject<UInstancedSkinnedMeshComponent>(this);
 	Foliage->SetMobility(EComponentMobility::Static);
-	Foliage->SetSkinnedAsset(Species);
+	Foliage->SetSkinnedAssetAndUpdate(Species, false); // (tells the engine too; the bare setter tripped an ensure in editor builds)
 	// Other leaves on the species' leaf slots: none at all for a bare or burnt tree, else the given ones (if any);
 	// charcoal for a burnt one's bark and branches.
 	UMaterialInterface* OnLeaves = Look != EFoliageLook::Leafy && Cache ? Cache->GetHiddenLeaves() : Leaves;
