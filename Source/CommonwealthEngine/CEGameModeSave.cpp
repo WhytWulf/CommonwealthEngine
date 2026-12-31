@@ -13,14 +13,17 @@
 #include "CEData/RecordData.h"
 #include "CESim/SimServer.h"
 #include "CEWorld/CECellActor.h"
+#include "CEWorld/CECoordinates.h"
 #include "CEWorld/CEExteriorActor.h"
 #include "CEWorld/CEGameData.h"
 #include "CEWorld/CEScriptSubsystem.h"
 #include "CEWorld/CEAudio.h"
 #include "CEWorld/CEWorldSubsystem.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/FileManager.h"
+#include "HAL/IConsoleManager.h"
 
 FString ACEGameMode::PlayerNameOf(const APlayerController* Controller) const
 {
@@ -103,6 +106,14 @@ FString ACEGameMode::SaveGame(const FString& InSlot, bool bAutosave)
 		}
 	}
 	if (Save.Players.IsEmpty()) return TEXT("Can't save: nobody is in the game.");
+	TickFollowing(); // (someone dismissed a moment ago)
+	TSet<FFormKey> LoadedCells;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) LoadedCells.Add(It->GetCell());
+	auto SaveAt = [](FCESavedCharacter& C, const FPlacement& At)
+	{
+		C.Location = CEWorld::ToUnrealPosition(At.Position);
+		C.Rotation = FRotator(0.0, CEWorld::ToUnrealYaw(At.Rotation.Z), 0.0);
+	};
 	TSet<FFormKey> Spawned;
 	for (const TPair<FFormKey, TWeakObjectPtr<ACECharacter>>& Pair : PlacedCharacters)
 	{
@@ -111,10 +122,24 @@ FString ACEGameMode::SaveGame(const FString& InSlot, bool bAutosave)
 			FCESavedCharacter& C = Save.Npcs.AddDefaulted_GetRef();
 			Npc->SaveTo(C);
 			Spawned.Add(Pair.Key);
+			// Everyone just left the place it's in, and it hasn't been let go of yet: where it will be.
+			FPlacement Next;
+			if (Scripts && !Npc->IsDead() && !Scripts->IsPlayerTeammate(Pair.Key) && IsStranded(Pair.Key, *Npc, LoadedCells) && Scripts->GetMovedPlacement(Pair.Key, Next)) SaveAt(C, Next);
 		}
 	}
 	// Those met before whose cells aren't loaded now.
-	for (const TPair<FFormKey, FCESavedCharacter>& Pair : RememberedNpcs) if (!Spawned.Contains(Pair.Key)) Save.Npcs.Add(Pair.Value);
+	for (const TPair<FFormKey, FCESavedCharacter>& Pair : RememberedNpcs)
+	{
+		if (Spawned.Contains(Pair.Key)) continue;
+		FCESavedCharacter& C = Save.Npcs.Add_GetRef(Pair.Value);
+		// Moved by a script since, or going back to where one put it: there, not where it was.
+		FPlacement At;
+		const TOptional<FVector3f> Moved = Scripts && Scripts->GetMovedPlacement(Pair.Key, At) ? TOptional<FVector3f>(At.Position) : TOptional<FVector3f>();
+		if (Scripts && (!CEPlacedActors::IsSamePlace(C.MovedWas, Moved) || (!C.bKeepPlace && Moved.IsSet())) && Scripts->GetReferencePlacement(Pair.Key, At))
+		{
+			SaveAt(C, At);
+		}
+	}
 	FString ScriptSummary;
 	if (Scripts) Save.Scripts = Scripts->SaveState(&ScriptSummary);
 
@@ -206,7 +231,37 @@ void ACEGameMode::BeginLoadedGame(const FString& Slot)
 	LoadedHostName = Host.Name;
 	LoadedPlayers.Add(TEXT("\x01host"), Host);
 	RememberedNpcs.Reset();
-	for (const FCESavedCharacter& Npc : Save.Npcs) if (!Npc.Reference.IsNull()) RememberedNpcs.Add(Npc.Reference, Npc);
+	Following.Reset();
+	Waiting.Reset();
+	Returning.Reset();
+	MadeHere.Reset();
+	MovedCount = -1;
+	{
+		// Those who were about are where they were; the living whose ground had unloaded go back to their places (the file
+		// doesn't say which: cells stay loaded a square past the radius round each player).
+		const IConsoleVariable* Radius = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Exterior.Radius"));
+		const int32 Reach = (Radius ? Radius->GetInt() : 2) + 1;
+		TArray<FIntPoint> Squares;
+		for (const FCESavedCharacter& Player : Save.Players) Squares.AddUnique(CEPlacedActors::GridOf(CEWorld::ToGamePosition(Player.Location)));
+		UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+		for (const FCESavedCharacter& Npc : Save.Npcs)
+		{
+			if (Npc.Reference.IsNull()) continue;
+			FCESavedCharacter& Memory = RememberedNpcs.Add(Npc.Reference, Npc);
+			FPlacement Moved;
+			if (Scripts && Scripts->GetMovedPlacement(Npc.Reference, Moved)) Memory.MovedWas = Moved.Position;
+			const FIntPoint Square = CEPlacedActors::GridOf(CEWorld::ToGamePosition(Npc.Location));
+			// (Where its record or a script has it: characters only change place by a script's MoveTo.)
+			const FFormKey Cell = Scripts ? Scripts->CurrentCellOf(Npc.Reference) : Data->GetDatabase().GetReferenceCell(Npc.Reference);
+			const bool bSamePlace = !Cell.IsNull() && (Save.bExterior ? Data->GetDatabase().GetCellWorld(Cell) : Cell) == Save.Place;
+			const bool bNear = CEPlacedActors::IsNearSaved(bSamePlace, Save.bExterior, Squares, Square, Reach);
+			const bool bDead = (Scripts && Scripts->IsActorDead(Npc.Reference)) || (Npc.HealthMax > 0.f && Npc.Health <= 0.f);
+			const bool bTeammate = Scripts && Scripts->IsPlayerTeammate(Npc.Reference);
+			Memory.bKeepPlace = CEPlacedActors::KeepsSavedPlace(bDead, bNear, bTeammate, Memory.MovedWas.IsSet());
+			if (Memory.bKeepPlace && !bDead && !bTeammate) Waiting.Add(Npc.Reference); // (its ground may not load again)
+			if (bTeammate) Following.Add(Npc.Reference).Last = Memory.MovedWas; // (what they had before isn't known)
+		}
+	}
 	RestoredPlayers.Reset();
 	LoadedAt = FPlatformTime::Seconds();
 	UE_LOG(LogCommonwealth, Log, TEXT("Loaded '%s' (%s, saved %s) in %.0f ms: %d players, %d characters"), *Slot, *Save.Header.Location,

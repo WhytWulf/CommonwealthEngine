@@ -262,7 +262,8 @@ void ACECharacter::SaveTo(FCESavedCharacter& Out) const
 {
 	Out.Reference = GetActorReference();
 	// (Measured in its own place: in multiplayer the host may be in an area slot other than the first; loads use slot 0.)
-	Out.Location = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight()) - CEWorld::AreaOrigin(CEWorld::AreaSlotAt(GetActorLocation()));
+	const FVector Feet = GetFeetToKeep();
+	Out.Location = Feet - CEWorld::AreaOrigin(CEWorld::AreaSlotAt(Feet));
 	const AController* Who = GetController();
 	Out.Rotation = Who && Who->IsPlayerController() ? Who->GetControlRotation() : GetActorRotation();
 	// NPCs' looks come from their records; players' are their own.
@@ -293,7 +294,9 @@ void ACECharacter::RestoreFrom(const FCESavedCharacter& In)
 	GetCharacterMovement()->StopMovementImmediately();
 	if (In.bKeepPlace)
 	{
-		PlaceFeetAt(In.Location + CEWorld::AreaOrigin(CEWorld::AreaSlotAt(GetActorLocation()))); // (in the place it's spawned in)
+		const FVector Feet = In.Location + CEWorld::AreaOrigin(CEWorld::AreaSlotAt(GetActorLocation())); // (in the place it's spawned in)
+		if (bDead) RestoreDeadAt(Feet);
+		else PlaceFeetAt(Feet);
 		SetActorRotation(FRotator(0.0, In.Rotation.Yaw, 0.0));
 	}
 	if (APlayerController* Player = Cast<APlayerController>(GetController()))

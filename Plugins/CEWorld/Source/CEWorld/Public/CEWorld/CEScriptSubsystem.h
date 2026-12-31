@@ -750,6 +750,9 @@ public:
 	void NoteMovedIntoCell(const FFormKey& Reference, const FFormKey& Cell) { if (!Cell.IsNull()) { MovedCells.Add(Reference, Cell); MovedWorlds.Remove(Reference); } }
 	/** Where a script put a reference, if it did. */
 	bool GetMovedPlacement(const FFormKey& Reference, FPlacement& Out) const;
+	/** The placed actors (ACHR) among those, into Out: only if their number isn't Count any more (then it's updated, and
+	 *  this is true), or bAnyway. */
+	bool GetMovedActors(TArray<FFormKey>& Out, int32& Count, bool bAnyway = false) const;
 	/** Physics moved a thing scripts placed (a machine's output rolling down a belt): where it is now, for scripts and saves. */
 	void SetMovedPlacement(const FFormKey& Reference, const FPlacement& Placement);
 	/**

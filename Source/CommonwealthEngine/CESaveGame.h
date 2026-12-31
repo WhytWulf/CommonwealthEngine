@@ -47,10 +47,12 @@ struct FCESavedCharacter
 	/** Players: mods fitted at workbenches (from version 11). */
 	TArray<FCEItemMods> CraftedMods;
 	/**
-	 * Not saved: whether a restore puts it back where it was. A save's characters are; NPCs remembered as their cell
-	 * unloaded only if dead (the living go back to their placements, or where scripts moved them).
+	 * Not saved: whether a restore puts it back where it was. Players are; NPCs as CEPlacedActors::KeepsPlace and
+	 * KeepsSavedPlace say (the others go back to their placements, or where scripts moved them).
 	 */
 	bool bKeepPlace = true;
+	/** Not saved: where scripts had it when this was remembered (game position), to tell if one has moved it since. */
+	TOptional<FVector3f> MovedWas;
 	void Serialize(FArchive& Ar, uint32 Version);
 };
 

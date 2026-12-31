@@ -249,9 +249,10 @@ void ACEPlayerController::StopRest(bool bInterrupted)
 	const ACEGameState* Clock = GetWorld()->GetGameState<ACEGameState>();
 	UE_LOG(LogCommonwealth, Log, TEXT("Wait: %s for %d hours%s, now %s"), bRestSleeping ? TEXT("slept") : TEXT("waited"), RestHoursDone, bInterrupted ? TEXT(" (interrupted)") : TEXT(""),
 		Clock ? *RestClockText(Clock->GetGameHour()) : TEXT("?"));
+	const bool bSlept = bRestSleeping && RestHoursDone > 0;
 	RestHoursLeft = RestHoursDone = 0;
-	// Rested: action points back.
-	if (bRestSleeping)
+	// Rested: action points back (an hour at least, as the host counts it: ServerRest).
+	if (bSlept)
 	{
 		if (ACECharacter* Body = Cast<ACECharacter>(GetPawn())) Body->ActionPoints = Body->GetActionPointsMax();
 	}
@@ -278,7 +279,11 @@ void ACEPlayerController::ServerRest_Implementation(int32 Hours, bool bSleep, bo
 	const FFormKey Bed = Body && bSleep ? Body->GetFurnitureReference() : FFormKey();
 	if (Scripts) Scripts->NotifyPlayerRest(bStart, bSleep, double(FMath::Max(Hours, 0)), bInterrupted, Bed);
 	// A night's sleep heals (as far as radiation lets it).
-	if (!bStart && bSleep && Body && Hours > 0) Body->Heal(Body->GetHealthCeiling());
+	if (!bStart && bSleep && Body && Hours > 0)
+	{
+		Body->Heal(Body->GetHealthCeiling());
+		Body->RefillSprint(); // (their machine has given them their action points back)
+	}
 }
 
 void ACEPlayerController::waitmenu(int32 bSleep)

@@ -2638,6 +2638,214 @@ void ACEGameMode::Tick(float DeltaSeconds)
 	}
 }
 
+namespace
+{
+	/** Where scripts have put a reference, if they have. */
+	TOptional<FVector3f> MovedPosition(const UCEScriptSubsystem* Scripts, const FFormKey& Reference)
+	{
+		FPlacement Moved;
+		return Scripts && Scripts->GetMovedPlacement(Reference, Moved) ? TOptional<FVector3f>(Moved.Position) : TOptional<FVector3f>();
+	}
+
+	/** Where an actor's record puts it (false: made by a script, or its plugin is gone). */
+	bool HomePlacement(const FFormDatabase& Db, const FFormKey& Reference, FPlacement& Out)
+	{
+		FString Error;
+		FRecordData Record;
+		FPlacedReference Placed;
+		if (Db.GetReferenceCell(Reference).IsNull() || !Db.Read(Reference, Record, Error) || Record.Type != CEData::MakeTag("ACHR") || !CEData::DecodeReference(Record, Placed)) return false;
+		Out = Placed.Placement;
+		return true;
+	}
+
+	/** The cell a placement is in, given its space (an interior, a worldspace or a cell of one); null if none. */
+	FFormKey CellOf(const FFormDatabase& Db, const FFormKey& Space, const FVector3f& Position)
+	{
+		const FFormDatabase::FLocation* Form = Db.Find(Space);
+		if (!Form) return FFormKey();
+		const FFormKey World = Form->Type == CEData::MakeTag("WRLD") ? Space : Db.GetCellWorld(Space);
+		return World.IsNull() ? Space : Db.FindExteriorCell(World, CEPlacedActors::GridOf(Position));
+	}
+
+	/** Can a player get to a cell? Outside, or indoors with a load door (holding cells have none). Reads the interior's references. */
+	bool IsReachable(const FFormDatabase& Db, const FFormKey& Cell)
+	{
+		if (Cell.IsNull()) return false;
+		if (!Db.GetCellWorld(Cell).IsNull()) return true;
+		FString Error;
+		for (const FFormKey& Reference : Db.GetCellReferences(Cell))
+		{
+			const FFormDatabase::FLocation* Form = Db.Find(Reference);
+			if (!Form || Form->bDeleted || Form->Type != CEData::MakeTag("REFR")) continue;
+			FRecordData Record;
+			FPlacedReference Placed;
+			if (Db.Read(Reference, Record, Error) && CEData::DecodeReference(Record, Placed) && Placed.bHasTeleport && !Placed.bDeleted) return true;
+		}
+		return false;
+	}
+}
+
+FFormKey ACEGameMode::CellUnder(const FVector& At) const
+{
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	if (!Data) return FFormKey();
+	const FFormDatabase& Db = Data->GetDatabase();
+	const int32 Slot = CEWorld::AreaSlotAt(At);
+	for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It)
+	{
+		if (It->GetAreaSlot() == Slot && !It->GetWorldSpace().IsNull()) return Db.FindExteriorCell(It->GetWorldSpace(), ACEExteriorActor::GridAt(At));
+	}
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
+	{
+		if (It->GetAreaSlot() == Slot && Db.GetCellWorld(It->GetCell()).IsNull()) return It->GetCell();
+	}
+	return FFormKey();
+}
+
+FFormKey ACEGameMode::CellStoodIn(const FFormKey& Reference, const ACECharacter& Body) const
+{
+	FString Error;
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	if (!Data) return FFormKey();
+	const FFormDatabase& Db = Data->GetDatabase();
+	const CEPlacedActors::FReturning* Leaving = Returning.Find(Reference);
+	// (Someone dismissed is noted where they're going, not where they are.)
+	const FFormKey In = Leaving ? Leaving->StoodIn : Scripts ? Scripts->GetMovedCells().FindRef(Reference) : FFormKey();
+	if (!In.IsNull() && Db.GetCellWorld(In).IsNull()) return In;
+	const FVector At = Body.GetActorLocation();
+	const CEPlacedActors::FStanding* Stood = PlacedStandings.Find(Reference);
+	if (Stood && !Stood->World.IsNull() && (Leaving || !CEPlacedActors::WasMoved(Stood->Feet, CEWorld::ToGamePosition(At)))) return Db.FindExteriorCell(Stood->World, ACEExteriorActor::GridAt(At));
+	return CellUnder(At);
+}
+
+bool ACEGameMode::IsStranded(const FFormKey& Reference, const ACECharacter& Body, const TSet<FFormKey>& LoadedCells) const
+{
+	FString Error;
+	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	if (!Scripts || !Data) return false;
+	const FFormDatabase& Db = Data->GetDatabase();
+	const FVector At = Body.GetActorLocation();
+	const CEPlacedActors::FReturning* Leaving = Returning.Find(Reference);
+	const CEPlacedActors::FStanding* Stood = PlacedStandings.Find(Reference);
+	FFormKey Interior, StoodWorld = Stood ? Stood->World : FFormKey();
+	if (Leaving)
+	{
+		const FFormKey World = Db.GetCellWorld(Leaving->StoodIn);
+		if (World.IsNull()) Interior = Leaving->StoodIn;
+		else if (StoodWorld.IsNull()) StoodWorld = World;
+	}
+	else
+	{
+		// A script sent it on since it last stood there: it's where it was sent already.
+		if (!Stood || CEPlacedActors::WasMoved(Stood->Feet, CEWorld::ToGamePosition(At))) return false;
+		if (const FFormKey* Noted = Scripts->GetMovedCells().Find(Reference); Noted && Db.GetCellWorld(*Noted).IsNull()) return false;
+	}
+	FFormKey WorldHere;
+	const int32 Slot = CEWorld::AreaSlotAt(At);
+	for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) if (It->GetAreaSlot() == Slot && !It->GetWorldSpace().IsNull()) WorldHere = It->GetWorldSpace();
+	const FFormKey Under = WorldHere.IsNull() ? FFormKey() : Db.FindExteriorCell(WorldHere, ACEExteriorActor::GridAt(At));
+	return CEPlacedActors::IsStranded(Interior, LoadedCells.Contains(Interior), StoodWorld, WorldHere, Under.IsNull() || LoadedCells.Contains(Under),
+		CEPlacedActors::GoesWithGround(Body.GetCharacterMovement()->MovementMode == MOVE_Flying, Body.IsDead(),
+			Leaving || Scripts->IsPlayerTeammate(Reference)));
+}
+
+void ACEGameMode::PlaceHere(const FFormKey& Reference, const ACECharacter& Body)
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	FPlacement Here, Was;
+	const FFormKey Cell = CellStoodIn(Reference, Body);
+	if (!Scripts || Cell.IsNull() || !Scripts->GetReferencePlacement(Reference, Here)) return;
+	Here.Scale = Scripts->GetMovedPlacement(Reference, Was) ? Was.Scale : Body.PlacedScale;
+	Scripts->SetMovedPlacement(Reference, Here);
+	Scripts->NoteMovedIntoCell(Reference, Cell);
+}
+
+void ACEGameMode::TickFollowing()
+{
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	FString Error;
+	const TSharedPtr<const FCEGameData> Data = GetGameInstance()->GetSubsystem<UCEWorldSubsystem>()->GetGameData(Error);
+	if (!Scripts || !Data) return;
+	const FFormDatabase& Db = Data->GetDatabase();
+	for (const TPair<FFormKey, TWeakObjectPtr<ACECharacter>>& Pair : PlacedCharacters)
+	{
+		const ACECharacter* Body = Pair.Value.Get();
+		if (!Body || Following.Contains(Pair.Key) || !Scripts->IsPlayerTeammate(Pair.Key)) continue;
+		CEPlacedActors::FFollowing& Joined = Following.Add(Pair.Key);
+		Joined.bKnown = true;
+		FPlacement Before;
+		if (Scripts->GetMovedPlacement(Pair.Key, Before))
+		{
+			Joined.Before = Before;
+			Joined.BeforeCell = CellOf(Db, CEPlacedActors::SpaceOf(Scripts->GetMovedCells().FindRef(Pair.Key), Db.GetCellWorld(CellStoodIn(Pair.Key, *Body)),
+				Db.GetReferenceCell(Pair.Key)), Before.Position);
+		}
+		// Back before they had gone: they're here, not where they were going.
+		if (Returning.Contains(Pair.Key))
+		{
+			PlaceHere(Pair.Key, *Body);
+			Returning.Remove(Pair.Key);
+		}
+	}
+	for (auto It = Following.CreateIterator(); It; ++It)
+	{
+		const FFormKey Reference = It->Key;
+		CEPlacedActors::FFollowing& Was = It->Value;
+		const TOptional<FVector3f> Now = MovedPosition(Scripts, Reference);
+		if (Scripts->IsPlayerTeammate(Reference))
+		{
+			Was.Last = Now;
+			continue;
+		}
+		if (!Scripts->IsActorDead(Reference))
+		{
+			const ACECharacter* Body = PlacedCharacters.FindRef(Reference).Get();
+			FPlacement Home;
+			const FFormKey HomeCell = HomePlacement(Db, Reference, Home) ? CellOf(Db, Db.GetReferenceCell(Reference), Home.Position) : FFormKey();
+			CEPlacedActors::EDismissed Then = CEPlacedActors::AfterDismissal(Was, Now, true, true);
+			// (Whether they can be got to means reading the cells: only if it matters.)
+			if (Then != CEPlacedActors::EDismissed::Leave) Then = CEPlacedActors::AfterDismissal(Was, Now, IsReachable(Db, Was.BeforeCell), IsReachable(Db, HomeCell));
+			bool bGoes = true;
+			if (Then == CEPlacedActors::EDismissed::Before || Then == CEPlacedActors::EDismissed::Home)
+			{
+				const bool bBefore = Then == CEPlacedActors::EDismissed::Before;
+				FPlacement To = bBefore ? *Was.Before : Home, Stale;
+				const FFormKey ToCell = bBefore ? Was.BeforeCell : HomeCell;
+				if (Scripts->GetMovedPlacement(Reference, Stale)) To.Scale = Stale.Scale;
+				// (Only where they start next time: anyone here walks on from where they are. Noted now, so a save has it.)
+				if (Body) Returning.Add(Reference, { To.Position, ToCell, CellStoodIn(Reference, *Body) });
+				Scripts->SetMovedPlacement(Reference, To);
+				Scripts->NoteMovedIntoCell(Reference, ToCell);
+				UE_LOG(LogCommonwealth, Log, TEXT("Actors: %s was dismissed: %s, cell %s at game (%.0f %.0f %.0f), once out of sight"), *Reference.ToString(),
+					bBefore ? TEXT("back where a script had them") : TEXT("home"), *ToCell.ToString(), To.Position.X, To.Position.Y, To.Position.Z);
+			}
+			else if (Then == CEPlacedActors::EDismissed::Stay)
+			{
+				if (Body) PlaceHere(Reference, *Body);
+				bGoes = false;
+				const FVector3f Stays = MovedPosition(Scripts, Reference).Get(FVector3f::ZeroVector);
+				UE_LOG(LogCommonwealth, Log, TEXT("Actors: %s was dismissed: stays at game (%.0f %.0f %.0f), as nobody can get to its home cell %s"), *Reference.ToString(),
+					Stays.X, Stays.Y, Stays.Z, *HomeCell.ToString());
+			}
+			else if (!Body && !Now.IsSet()) bGoes = IsReachable(Db, HomeCell); // (where it's remembered, if home's no use)
+			if (FCESavedCharacter* Memory = Body || !bGoes ? nullptr : RememberedNpcs.Find(Reference)) Memory->bKeepPlace = false;
+		}
+		It.RemoveCurrent();
+	}
+	for (auto It = Returning.CreateIterator(); It; ++It)
+	{
+		const ACECharacter* Body = PlacedCharacters.FindRef(It->Key).Get();
+		const TOptional<FVector3f> Now = MovedPosition(Scripts, It->Key);
+		const bool bSent = !CEPlacedActors::IsSamePlace(It->Value.To, Now) || Scripts->GetMovedCells().FindRef(It->Key) != It->Value.ToCell;
+		if (Body && !bSent && !Body->IsDead()) continue;
+		if (Body && !bSent) PlaceHere(It->Key, *Body); // it died before it had gone: its body is here
+		It.RemoveCurrent();
+	}
+}
+
 void ACEGameMode::TickActors()
 {
 	static TAutoConsoleVariable<int32> CVarActors(TEXT("ce.World.Actors"), 64,
@@ -2656,12 +2864,87 @@ void ACEGameMode::TickActors()
 	{
 		if (const APawn* Pawn = It->Get() ? It->Get()->GetPawn() : nullptr) Players.Add(Pawn->GetActorLocation());
 	}
-	const UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>();
+	TickFollowing();
+	TSet<FFormKey> LoadedCells;
+	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) LoadedCells.Add(It->GetCell());
+	// The worldspaces laid out now, and the cell under a point of one (null where it has none).
+	FString DataError;
+	const TSharedPtr<const FCEGameData> GameData = WorldData->GetGameData(DataError);
+	if (!GameData) return;
+	const FFormDatabase& Db = GameData->GetDatabase();
+	TArray<const ACEExteriorActor*> Outsides;
+	for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It) if (!It->GetWorldSpace().IsNull()) Outsides.Add(*It);
+	auto OutsideAt = [&Outsides](const FVector& At) -> const ACEExteriorActor*
+	{
+		const int32 Slot = CEWorld::AreaSlotAt(At);
+		const ACEExteriorActor* const* Found = Outsides.FindByPredicate([Slot](const ACEExteriorActor* E) { return E->GetAreaSlot() == Slot; });
+		return Found ? *Found : nullptr;
+	};
+	auto IsGroundLoaded = [&](const ACEExteriorActor& Outside, const FVector& At)
+	{
+		const FFormKey Under = Db.FindExteriorCell(Outside.GetWorldSpace(), ACEExteriorActor::GridAt(At));
+		return Under.IsNull() || LoadedCells.Contains(Under);
+	};
+	// Where someone with no character belongs, and the spot (in no area's slot yet) unless that's home.
+	auto PlaceToBe = [&](const FFormKey& Reference, FVector& OutAt)
+	{
+		const TOptional<FVector3f> Moved = MovedPosition(Scripts, Reference);
+		const FCESavedCharacter* Memory = RememberedNpcs.Find(Reference);
+		const CEPlacedActors::EPlace Place = CEPlacedActors::PlaceOf(Memory && Memory->bKeepPlace, Memory ? Memory->MovedWas : TOptional<FVector3f>(), Moved);
+		if (Place == CEPlacedActors::EPlace::Remembered) OutAt = Memory->Location;
+		else if (Place == CEPlacedActors::EPlace::Scripted) OutAt = CEWorld::ToUnrealPosition(*Moved);
+		return Place;
+	};
+	// The laid out worldspace with that spot loaded, if it's the one they're in.
+	auto GroundFor = [&](const FFormKey& Reference, const FVector& At) -> const ACEExteriorActor*
+	{
+		for (const ACEExteriorActor* Outside : Outsides)
+		{
+			// (Whether it's loaded first: that's cheap, and false for nearly everyone.)
+			if (Outside->IsLoadedAround(At + CEWorld::AreaOrigin(Outside->GetAreaSlot())) && Db.GetCellWorld(Scripts->CurrentCellOf(Reference)) == Outside->GetWorldSpace()) return Outside;
+		}
+		return nullptr;
+	};
+	// Sent into an interior by a script. (Someone back in a home cell outside is noted there the same way.)
+	auto IsSentIndoors = [&](const FFormKey& Reference)
+	{
+		const FFormKey* Cell = Scripts ? Scripts->GetMovedCells().Find(Reference) : nullptr;
+		return Cell && Db.GetCellWorld(*Cell).IsNull() && !Returning.Contains(Reference); // (dismissed: not gone yet)
+	};
+	// The living waiting where a save or the limit left them, and the ground there isn't loaded or coming: home, as anyone.
+	if (Scripts && !Waiting.IsEmpty())
+	{
+		static const IConsoleVariable* RadiusVar = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Exterior.Radius"));
+		static const IConsoleVariable* FriendVar = IConsoleManager::Get().FindConsoleVariable(TEXT("ce.Exterior.FriendRadius"));
+		const int32 Radius = RadiusVar ? RadiusVar->GetInt() : 2, FriendRadius = FMath::Min(Radius, FriendVar ? FriendVar->GetInt() : 2);
+		// (A loaded save's players are put where they were only once it's in round there.)
+		const bool bArrived = !PendingArrival && !PendingTravel && !StartCenter && !LoadedPlayers.Contains(TEXT("\x01host"));
+		for (auto It = Waiting.CreateIterator(); It; ++It)
+		{
+			FCESavedCharacter* Memory = RememberedNpcs.Find(*It);
+			if (Memory && Memory->bKeepPlace && !Scripts->IsActorDead(*It))
+			{
+				const FFormKey Cell = Scripts->CurrentCellOf(*It), World = Db.GetCellWorld(Cell);
+				const FIntPoint Square = ACEExteriorActor::GridAt(Memory->Location);
+				const FFormKey Under = World.IsNull() ? Cell : Db.FindExteriorCell(World, Square);
+				TArray<CEPlacedActors::FViewer> Viewers;
+				for (FConstPlayerControllerIterator Player = GetWorld()->GetPlayerControllerIterator(); Player && !World.IsNull(); ++Player)
+				{
+					const APawn* Pawn = Player->Get() ? Player->Get()->GetPawn() : nullptr;
+					const ACEExteriorActor* Outside = Pawn ? OutsideAt(Pawn->GetActorLocation()) : nullptr;
+					if (Outside && Outside->GetWorldSpace() == World) Viewers.Add({ ACEExteriorActor::GridAt(Pawn->GetActorLocation()), Player->Get()->IsLocalController() ? Radius : FriendRadius });
+				}
+				if (CEPlacedActors::KeepsWaiting(bArrived, !Under.IsNull() && LoadedCells.Contains(Under), Viewers, Square)) continue;
+				Memory->bKeepPlace = false;
+				UE_LOG(LogCommonwealth, Log, TEXT("Actors: %s isn't waited for where it was (the ground there isn't loaded): back to its place"), *It->ToString());
+			}
+			It.RemoveCurrent();
+		}
+	}
 	// Actors scripts moved into a loaded cell from elsewhere (the spouse into the Kellogg memory).
 	TArray<FCellRenderList::FActor> Arrived;
 	TArray<FVector> ArrivedOrigins; // (each one's area: CEWorld::AreaOrigin)
-	TSet<FFormKey> LoadedCells;
-	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) LoadedCells.Add(It->GetCell());
 	if (Scripts)
 	{
 		FString Error;
@@ -2670,6 +2953,15 @@ void ACEGameMode::TickActors()
 		{
 			if (UCEScriptSubsystem::IsPlayerReference(Moved.Key) || !LoadedCells.Contains(Moved.Value) || !Data) continue;
 			if (Data->GetDatabase().GetReferenceCell(Moved.Key) == Moved.Value) continue; // home: placed as usual
+			// (Noted back in its home cell outside, and somewhere else again since: listed there, below.)
+			if (const FFormKey World = Db.GetCellWorld(Moved.Value); !World.IsNull())
+			{
+				FVector There = FVector::ZeroVector;
+				PlaceToBe(Moved.Key, There);
+				if (Db.FindExteriorCell(World, ACEExteriorActor::GridAt(There)) != Moved.Value) continue;
+				// (Once the ground there is all in, as below: a corpse is limp from the start, and dropped through.)
+				if (!PlacedCharacters.FindRef(Moved.Key).IsValid() && !GroundFor(Moved.Key, There)) continue;
+			}
 			FRecordData Record;
 			FCellRenderList::FActor Actor;
 			if (!Data->GetDatabase().Read(Moved.Key, Record, Error) || Record.Type != CEData::MakeTag("ACHR") || !Scripts->GetMovedPlacement(Moved.Key, Actor.Placement)) continue;
@@ -2683,15 +2975,41 @@ void ACEGameMode::TickActors()
 	// when a player is within 200 m of them.
 	if (Scripts)
 	{
+		TArray<FFormKey> Worlds;
+		for (const ACEExteriorActor* Outside : Outsides) Worlds.AddUnique(Outside->GetWorldSpace());
 		for (const TPair<FFormKey, FFormKey>& Created : Scripts->GetCreatedActors())
 		{
 			FCellRenderList::FActor Actor;
 			if (!Scripts->GetMovedPlacement(Created.Key, Actor.Placement)) continue;
+			// The cell its character is in, noted while that's loaded.
+			FFormKey Cell;
+			const ACECharacter* Body = PlacedCharacters.FindRef(Created.Key).Get();
+			if (Body)
+			{
+				const TOptional<FVector3f> Moved = Actor.Placement.Position;
+				CEPlacedActors::FMadeHere* Noted = MadeHere.Find(Created.Key);
+				if (!Noted || !CEPlacedActors::IsSamePlace(Noted->Moved, Moved))
+				{
+					CEPlacedActors::FMadeHere Here;
+					Here.Cell = CellUnder(Body->GetActorLocation());
+					Here.Moved = Moved;
+					Noted = &MadeHere.Add(Created.Key, Here);
+				}
+				Cell = Noted->Cell;
+			}
 			const FVector Origin = Scripts->GetReferenceOrigin(Created.Key);
-			const FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position) + Origin;
+			FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position) + Origin;
+			// (Or where it fell, or was as the game was saved.)
+			if (FVector There = FVector::ZeroVector; !Body && PlaceToBe(Created.Key, There) == CEPlacedActors::EPlace::Remembered) At = There + Origin;
 			bool bNear = false;
 			for (const FVector& P : Players) bNear |= FVector::DistSquared(P, At) < FMath::Square(20000.0);
 			if (!bNear) continue;
+			// (In a place that isn't loaded: not here, for all its numbers may match.)
+			if (!Body) Cell = Scripts->CurrentCellOf(Created.Key);
+			if (!CEPlacedActors::IsSpaceLoaded(Cell, Db.GetCellWorld(Cell), LoadedCells, Worlds)) continue;
+			// Outside, once there's ground there: 200 m is further than cells load, and they fell through.
+			const bool bIndoors = !Cell.IsNull() && Db.GetCellWorld(Cell).IsNull();
+			if (const ACEExteriorActor* Outside = Body || bIndoors ? nullptr : OutsideAt(At); Outside && !Outside->IsLoadedAround(At)) continue;
 			Actor.Reference = Created.Key;
 			Actor.Base = Created.Value;
 			Arrived.Add(Actor);
@@ -2749,15 +3067,108 @@ void ACEGameMode::TickActors()
 		}
 		BuiltActorPlacements.Add(B.Key, B.Value);
 	}
-	auto Consider = [&](const FCellRenderList::FActor& Actor, const FFormKey& Cell, const FVector& Origin)
 	{
+		TSet<FFormKey> Listed, Created;
+		for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It) for (const FCellRenderList::FActor& Actor : It->GetPlacedActors())
+		{
+			if (CEPlacedActors::IsListedBy(It->GetCell(), Scripts ? Scripts->GetMovedCells().FindRef(Actor.Reference) : FFormKey())) Listed.Add(Actor.Reference);
+		}
+		for (const FCellRenderList::FActor& Actor : Arrived) Listed.Add(Actor.Reference);
+		if (Scripts) for (const TPair<FFormKey, FFormKey>& C : Scripts->GetCreatedActors()) Created.Add(C.Key);
+		static const FName Runtime(TEXT("<runtime>"));
+		// Those out here whose own cells have unloaded: still here while the ground they stand on is. (A companion
+		// vanished beside the player, four cells from its home.)
+		for (const TPair<FFormKey, TWeakObjectPtr<ACECharacter>>& Pair : PlacedCharacters)
+		{
+			const ACECharacter* Body = Pair.Value.Get();
+			const CEPlacedActors::FStanding* Stood = PlacedStandings.Find(Pair.Key);
+			if (!Body || Listed.Contains(Pair.Key)) continue;
+			if (Pair.Key.Plugin == Runtime && !Created.Contains(Pair.Key)) continue; // deleted, or scrapped
+			const FVector At = Body->GetActorLocation();
+			const CEPlacedActors::FReturning* Leaving = Returning.Find(Pair.Key);
+			if (Leaving && !Leaving->StoodIn.IsNull() && Db.GetCellWorld(Leaving->StoodIn).IsNull())
+			{
+				if (!LoadedCells.Contains(Leaving->StoodIn)) continue; // dismissed indoors: here while that is
+			}
+			else
+			{
+				if (!Stood || IsSentIndoors(Pair.Key)) continue;
+				const ACEExteriorActor* Outside = OutsideAt(At);
+				if (!Outside || !CEPlacedActors::StaysOutside(Stood->World, Outside->GetWorldSpace(), IsGroundLoaded(*Outside, At))) continue;
+			}
+			FCellRenderList::FActor& Actor = Arrived.AddDefaulted_GetRef();
+			Actor.Reference = Pair.Key;
+			Actor.Placement.Position = CEWorld::ToGamePosition(At);
+			ArrivedOrigins.Add(CEWorld::AreaOrigin(CEWorld::AreaSlotAt(At)));
+			Listed.Add(Pair.Key);
+		}
+		// Those with no character who belong somewhere other than home, once the ground there is loaded: corpses, a
+		// loaded save's characters, those a script moved, companions left behind. (Listed by home too: Consider has them.)
+		auto ListAway = [&](const FFormKey& Reference)
+		{
+			FVector At = FVector::ZeroVector;
+			if (Reference.Plugin == Runtime || PlaceToBe(Reference, At) == CEPlacedActors::EPlace::Home) return;
+			const ACEExteriorActor* Outside = GroundFor(Reference, At);
+			if (!Outside || Listed.Contains(Reference) || PlacedCharacters.FindRef(Reference).IsValid() || IsSentIndoors(Reference) || Scripts->IsDisabled(Reference)) return;
+			// (Its base is read only if it's spawned.)
+			FCellRenderList::FActor& Actor = Arrived.AddDefaulted_GetRef();
+			Actor.Reference = Reference;
+			Actor.Placement.Position = CEWorld::ToGamePosition(At);
+			ArrivedOrigins.Add(CEWorld::AreaOrigin(Outside->GetAreaSlot()));
+			Listed.Add(Reference);
+		};
+		if (Scripts && Outsides.Num())
+		{
+			for (const TPair<FFormKey, FCESavedCharacter>& Pair : RememberedNpcs) ListAway(Pair.Key);
+			// (Those never met too: moved out of a cell that hasn't been loaded. The odd look regardless is for one taking
+			// another's place in the same half second.)
+			const bool bAnyway = Now >= NextMovedLook;
+			if (bAnyway) NextMovedLook = Now + 10.0;
+			Scripts->GetMovedActors(MovedActors, MovedCount, bAnyway);
+			for (const FFormKey& Reference : MovedActors) ListAway(Reference);
+		}
+	}
+	TSet<FFormKey> Considered; // (one place each, whoever lists them)
+	auto Consider = [&](const FCellRenderList::FActor& Actor, const FFormKey& Cell, FVector Origin)
+	{
+		if (Considered.Contains(Actor.Reference)) return;
 		// Disabled (from the start, or by a script since), or moved elsewhere by a script: not here.
 		if (Scripts ? Scripts->IsDisabled(Actor.Reference) : Actor.bStartsDisabled) return;
-		if (const FFormKey* MovedTo = Scripts ? Scripts->GetMovedCells().Find(Actor.Reference) : nullptr; MovedTo && !Cell.IsNull() && *MovedTo != Cell) return;
-		const FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position) + Origin;
+		if (Scripts && !Cell.IsNull() && !CEPlacedActors::IsListedBy(Cell, Scripts->GetMovedCells().FindRef(Actor.Reference))) return;
+		FVector At = CEWorld::ToUnrealPosition(Actor.Placement.Position) + Origin;
+		const ACECharacter* Body = PlacedCharacters.FindRef(Actor.Reference).Get();
+		if (Body)
+		{
+			At = Body->GetActorLocation();
+			// Its place is gone, though what lists it is loaded: let go of, to be where it belongs next time. (Its ground
+			// unloaded, or everyone went through a door into the home of someone still outside.)
+			// Not what's built in a settlement: that's listed wherever everyone is, and would only be built again there.
+			if (!Built.Contains(Actor.Reference) && IsStranded(Actor.Reference, *Body, LoadedCells)) return;
+		}
+		else if (FVector There = FVector::ZeroVector; Scripts)
+		{
+			const CEPlacedActors::EPlace Place = PlaceToBe(Actor.Reference, There);
+			if (Cell.IsNull())
+			{
+				if (Place == CEPlacedActors::EPlace::Remembered) At = There + Origin;
+			}
+			else if (Place != CEPlacedActors::EPlace::Home)
+			{
+				// Its own cell is here, but it belongs elsewhere: there, once that's loaded (it fell through the missing
+				// ground). In its own cell or its own interior, that's now.
+				const FFormKey HomeWorld = Db.GetCellWorld(Cell), World = Db.GetCellWorld(Scripts->CurrentCellOf(Actor.Reference));
+				const bool bHere = World == HomeWorld && (World.IsNull() || Db.FindExteriorCell(World, ACEExteriorActor::GridAt(There)) == Cell);
+				const ACEExteriorActor* Outside = bHere ? nullptr : GroundFor(Actor.Reference, There);
+				if (bHere && !World.IsNull() && Scripts->IsActorDead(Actor.Reference) && !GroundFor(Actor.Reference, There)) return; // (a corpse: not before its ground)
+				if (CEPlacedActors::Show(Place, true, bHere || Outside) == CEPlacedActors::EShown::Nowhere) return;
+				if (Outside) Origin = CEWorld::AreaOrigin(Outside->GetAreaSlot());
+				At = There + Origin;
+			}
+		}
 		double Nearest = Players.IsEmpty() ? 0.0 : TNumericLimits<double>::Max();
 		for (const FVector& P : Players) Nearest = FMath::Min(Nearest, FVector::DistSquared(P, At));
-		Wanted.Add({ &Actor, Nearest, Cell, Origin });
+		Considered.Add(Actor.Reference);
+		Wanted.Add({ &Actor, CEPlacedActors::Rank(Nearest, Body != nullptr), Cell, Origin });
 	};
 	for (int32 i = 0; i < Arrived.Num(); ++i) Consider(Arrived[i], FFormKey(), ArrivedOrigins.IsValidIndex(i) ? ArrivedOrigins[i] : FVector::ZeroVector);
 	for (TActorIterator<ACECellActor> It(GetWorld()); It; ++It)
@@ -2768,20 +3179,35 @@ void ACEGameMode::TickActors()
 		}
 	}
 	Wanted.Sort([](const FWanted& A, const FWanted& B) { return A.Distance < B.Distance; });
-	Wanted.SetNum(FMath::Min(Wanted.Num(), FMath::Max(0, CVarActors.GetValueOnGameThread())));
+	const int32 Limit = FMath::Min(Wanted.Num(), FMath::Max(0, CVarActors.GetValueOnGameThread()));
+	TSet<FFormKey> Keep, Crowded;
+	for (int32 i = Limit; i < Wanted.Num(); ++i) Crowded.Add(Wanted[i].Actor->Reference);
+	Wanted.SetNum(Limit);
 
-	TSet<FFormKey> Keep;
 	int32 Spawned = 0;
 	for (const FWanted& W : Wanted)
 	{
-		const FCellRenderList::FActor& Actor = *W.Actor;
-		Keep.Add(Actor.Reference);
-		if (const TWeakObjectPtr<ACECharacter>* Have = PlacedCharacters.Find(Actor.Reference); Have && Have->IsValid()) continue;
+		Keep.Add(W.Actor->Reference);
+		if (const TWeakObjectPtr<ACECharacter>* Have = PlacedCharacters.Find(W.Actor->Reference); Have && Have->IsValid()) continue;
 		if (Spawned >= 8) continue; // a few a tick: each builds a body and a behaviour
+		FCellRenderList::FActor Actor = *W.Actor;
+		if (Actor.Base.IsNull())
+		{
+			// Listed for where it is, not by its cell: the rest from its record.
+			FRecordData Record;
+			FPlacedReference Placed;
+			if (!Db.Read(Actor.Reference, Record, DataError) || Record.Type != CEData::MakeTag("ACHR") || !CEData::DecodeReference(Record, Placed)) continue;
+			Actor.Base = Placed.Base;
+			Placed.Placement.Position = Actor.Placement.Position;
+			Actor.Placement = Placed.Placement;
+		}
+		FVector There = FVector::ZeroVector;
+		const bool bRemembered = PlaceToBe(Actor.Reference, There) == CEPlacedActors::EPlace::Remembered;
 		// Feet at the placement, facing its heading (the game's actors face +Y: a quarter turn from the transform).
 		// Where a script last put it (MoveTo while it wasn't built, or before its cell reloaded), else its editor spot.
 		FPlacement Where = Actor.Placement;
 		if (Scripts) Scripts->GetMovedPlacement(Actor.Reference, Where);
+		if (bRemembered) Where.Position = CEWorld::ToGamePosition(There); // (from the start: a corpse goes limp where it's spawned)
 		FTransform Place = CEWorld::ToUnrealTransform(Where);
 		Place.AddToTranslation(W.Origin);
 		const FRotator Facing(0.0, Place.Rotator().Yaw - 90.0, 0.0);
@@ -2822,23 +3248,66 @@ void ACEGameMode::TickActors()
 		}
 		// Been here before (a loaded save, or its cell unloaded since): where it was, what it carried, how hurt.
 		FCESavedCharacter Saved;
-		if (RememberedNpcs.RemoveAndCopyValue(Actor.Reference, Saved)) Character->RestoreFrom(Saved);
+		if (RememberedNpcs.RemoveAndCopyValue(Actor.Reference, Saved))
+		{
+			Saved.bKeepPlace = bRemembered; // (not if a script has moved it since)
+			Character->RestoreFrom(Saved);
+		}
+		Waiting.Remove(Actor.Reference);
 		UE_LOG(LogCommonwealth, Verbose, TEXT("Actor %s (base %s) at game (%.0f %.0f %.0f)"), *Actor.Reference.ToString(), *Actor.Base.ToString(),
 			Actor.Placement.Position.X, Actor.Placement.Position.Y, Actor.Placement.Position.Z);
 		++Spawned;
 	}
+	// Where they stand outside, while there's ground under them.
+	for (const TPair<FFormKey, TWeakObjectPtr<ACECharacter>>& Pair : PlacedCharacters)
+	{
+		const ACECharacter* Body = Pair.Value.Get();
+		if (!Body || !Keep.Contains(Pair.Key)) continue;
+		const FVector At = Body->GetActorLocation();
+		const ACEExteriorActor* Outside = IsSentIndoors(Pair.Key) ? nullptr : OutsideAt(At);
+		if (!Outside) PlacedStandings.Remove(Pair.Key);
+		else if (IsGroundLoaded(*Outside, At))
+		{
+			CEPlacedActors::FStanding& Stood = PlacedStandings.FindOrAdd(Pair.Key);
+			Stood.World = Outside->GetWorldSpace();
+			Stood.Feet = CEWorld::ToGamePosition(Body->GetFeetToKeep());
+			Stood.Rotation = FVector3f(0.f, 0.f, FMath::DegreesToRadians(90.f + float(Body->GetActorRotation().Yaw)));
+		}
+	}
 	for (auto It = PlacedCharacters.CreateIterator(); It; ++It)
 	{
 		if (Keep.Contains(It->Key) && It->Value.IsValid()) continue;
+		CEPlacedActors::FStanding Stood;
+		PlacedStandings.RemoveAndCopyValue(It->Key, Stood);
 		if (ACECharacter* Gone = It->Value.Get())
 		{
 			// Remembered as it is (a looted corpse stays looted); the living go back to their places.
 			FCESavedCharacter& Memory = RememberedNpcs.Add(It->Key);
 			Gone->SaveTo(Memory);
-			Memory.bKeepPlace = Gone->IsDead();
+			const bool bTeammate = Scripts && Scripts->IsPlayerTeammate(It->Key), bCrowded = Crowded.Contains(It->Key) && !Returning.Contains(It->Key);
+			// Where it last stood, not where it has fallen to since the ground went. (Sent indoors, or after the player to
+			// ground not loaded yet, it's where it was sent: noted already.)
+			const bool bStood = !Stood.World.IsNull() && !IsSentIndoors(It->Key) && !CEPlacedActors::WasMoved(Stood.Feet, CEWorld::ToGamePosition(Gone->GetFeetToKeep()));
+			if (bStood) Memory.Location = CEWorld::ToUnrealPosition(Stood.Feet);
+			// (A companion waits where it was; as a placement, which its quest's script can still change.)
+			if (bStood && bTeammate && !Gone->IsDead())
+			{
+				FPlacement Where;
+				if (!Scripts->GetMovedPlacement(It->Key, Where)) Where.Scale = Gone->PlacedScale;
+				Where.Position = Stood.Feet;
+				Where.Rotation = Stood.Rotation;
+				Scripts->SetReferencePlacement(It->Key, Where);
+				if (CEPlacedActors::FFollowing* Followed = Following.Find(It->Key)) Followed->Last = Where.Position;
+				UE_LOG(LogCommonwealth, Log, TEXT("Actors: companion %s left at game (%.0f %.0f %.0f)"), *It->Key.ToString(), Where.Position.X, Where.Position.Y, Where.Position.Z);
+			}
+			Memory.bKeepPlace = CEPlacedActors::KeepsPlace(Gone->IsDead(), bCrowded);
+			Memory.MovedWas = MovedPosition(Scripts, It->Key);
+			if (bCrowded && !Gone->IsDead()) Waiting.Add(It->Key);
 			Gone->Destroy();
 			if (UCEScriptSubsystem* Events = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Events->NotifyCreatedActorLoaded(It->Key, false);
 		}
+		Returning.Remove(It->Key);
+		MadeHere.Remove(It->Key);
 		It.RemoveCurrent();
 	}
 	if (Spawned) UE_LOG(LogCommonwealth, Log, TEXT("Actors: %d spawned, %d placed in all"), Spawned, PlacedCharacters.Num());

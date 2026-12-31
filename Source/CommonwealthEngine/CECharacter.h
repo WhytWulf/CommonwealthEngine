@@ -2,6 +2,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CESwimming.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "CEWorld/CEAppearance.h"
@@ -82,9 +83,31 @@ class COMMONWEALTHENGINE_API UCECharacterMovement : public UCharacterMovementCom
 {
 	GENERATED_BODY()
 public:
-	/** 0 (dry) .. 1 (fully under): the capsule's fraction below the water surface, set by the character each tick. */
+	/** 0 (dry) .. 1 (fully under): the capsule's fraction below the water surface, set by the character each move and tick. */
 	float WaterImmersion = 0.f;
-	virtual float ImmersionDepth() const override { return WaterImmersion; }
+	/** World Z of the water over the character (unset: none), found at the start of each move (CESwimming.cpp). */
+	TOptional<double> WaterSurfaceZ;
+	/** How much of the body is under, now. */
+	virtual float ImmersionDepth() const override;
+	/** How much of the body floats under the surface (its buoyancy follows). */
+	void SetFloatImmersion(float Fraction);
+	float GetFloatImmersion() const { return FloatImmersion; }
+	/** Each move, replayed ones too, starts by finding the water, and with the climb out of it that was asked for. */
+	virtual void UpdateCharacterStateBeforeMovement(float DeltaSeconds) override;
+	/** A push along the water (a blow) doesn't take a swimmer out of it; a throw upwards does. */
+	virtual bool HandlePendingLaunch() override;
+	/** An NPC pushing at a low ledge at the surface climbs onto it, from the next move. */
+	virtual void HandleSwimmingWallHit(const FHitResult& Hit, float DeltaTime) override;
+	bool IsClimbWanted() const { return bClimbWanted; }
+	/** The climb out of the water under way, from its first move until it's landed. */
+	CESwim::FClimb Climb;
+	bool IsClimbing() const { return Climb.bOn && IsFalling(); }
+	/** A player's sprint and climb travel in its moves' flags (FCESavedMove, CEMoveFlags). */
+	virtual class FNetworkPredictionData_Client* GetPredictionData_Client() const override;
+	virtual void UpdateFromCompressedFlags(uint8 Flags) override;
+	virtual bool ClientUpdatePositionAfterServerUpdate() override;
+	/** Never Unreal's leap from the water at any wall ahead: HandleSwimmingWallHit's climb, which looks for a ledge. */
+	virtual bool ShouldJumpOutOfWater(FVector& JumpDir) override { return false; }
 
 	/**
 	 * A velocity a script set (Actor Velocity Framework's SetVelocity: a slide, a dodge): from Start to End (cm/s)
@@ -102,6 +125,18 @@ private:
 	bool bScriptGravity = true;
 	/** The script velocity now (false: none). */
 	bool ScriptVelocityNow(FVector& Out) const;
+	/** The end of CalcVelocity, swimming: the speed up held to what reaches the floating height. */
+	void HoldAtSurface(float DeltaTime);
+	double FeetZ() const;
+	double BodyHeight() const;
+	float FloatImmersion = 0.769f;
+	/** The climb onto the ledge it's pushing at, no more than Reach (cm) ahead, and the step back out from under its edge
+	 *  to start from (false: no ledge there, or not asked for). */
+	bool FindClimb(double Reach, CESwim::FClimb& Out, FVector& OutBack) const;
+	/** The same looking one way, for a wall the body meets or (bThin) a thin edge over the water. */
+	bool FindClimbToward(const FVector& Push, const FVector& Toward, bool bThin, double Reach, CESwim::FClimb& Out, FVector& OutBack) const;
+	/** The next move starts with a climb. */
+	bool bClimbWanted = false;
 };
 
 /** An effect shader playing on a character (EffectShader.Play). */
@@ -288,6 +323,12 @@ public:
 	/** Water surface Z (cm) over the character's position, if it stands in loaded cell water. */
 	/** (OutContactSpell: the water's touching spell, WATR YNAM, when there's water.) */
 	TOptional<double> WaterSurface(FFormKey* OutContactSpell = nullptr) const;
+	/** Water keeps it up (it swims) rather than letting it walk the bed: its race's to say (CESwim::StaysUp). */
+	bool StaysUpInWater() const;
+	/** The start of a move: finds the water over it and puts it in or out of the water volume (swimming or not). */
+	void UpdateWaterForMove();
+	/** Its part once the water is found (Move->WaterSurfaceZ, WaterImmersion): the volume, and the movement mode to match. */
+	void HoldByWater();
 
 	/** Server: how this character looks (replicates; every machine builds the body from it). */
 	void SetAppearance(const FCEAppearance& NewAppearance);
@@ -480,6 +521,16 @@ public:
 	void SetOutfit(const FFormKey& Outfit);
 	/** Moving at sprint speed now. */
 	bool IsSprintingNow() const;
+	/** Set to sprint (the owner's wish; on the host, a remote player's as their moves say), moving or not. */
+	bool IsSprintGait() const { return bSprintGait; }
+	/** Sets the top speeds, on land, in water and flying, for sprinting or not. */
+	void ApplySprint(bool bOn);
+	/** Server, a remote player: keeps count of what their sprinting costs, and whether they can have any left (their
+	 *  machine keeps the action points themselves). */
+	void CountSprint(float DeltaSeconds);
+	bool MaySprint() const;
+	/** Server: action points back (slept). */
+	void RefillSprint();
 	/** Whether it would fight Other (attacked by it, a crime, faction relations, aggression). */
 	/** Why (for logs), if hostile: "hurt by it", "crime", "helps its foe", "aggro radius", "aggression N", "enemy faction". */
 	bool IsHostileTo(const ACECharacter& Other, FString* Why = nullptr) const;
@@ -780,6 +831,12 @@ public:
 
 	/** Teleports so the feet stand at Floor. */
 	void PlaceFeetAt(const FVector& Floor);
+	/** A corpse back with its feet exactly there (PlaceFeetAt's gap above the floor would add up, visit by visit). */
+	void RestoreDeadAt(const FVector& Feet);
+	/** Its feet as they're to be remembered and saved: not where it has fallen to without ever standing. */
+	FVector GetFeetToKeep() const;
+	/** (However a script or a package teleports it, a fall starts from there.) */
+	virtual void TeleportSucceeded(bool bIsATest) override;
 
 	/** Server: an item's pick-up (or put-down) sound, from this character, for everyone. */
 	void PlayItemSound(const FFormKey& Item, bool bPickUp);
@@ -1373,12 +1430,26 @@ private:
 	/** Where it last stood on the ground (a fall through the world puts it back there). */
 	FVector LastGroundedAt = FVector::ZeroVector;
 	bool bHasGrounded = false;
-	/** Where it was first seen falling before ever standing (spawned where the ground isn't built yet), and whether it
-	 *  waits there, held, for ground to come under it. */
-	FVector SpawnFallFrom = FVector::ZeroVector;
-	bool bHasSpawnFallFrom = false;
+	/** Where its feet were last put (spawned, teleported), or were in flight, in water or seated; bHasGrounded: it has
+	 *  stood since. And whether it waits there, held, for ground to come under it. */
+	FVector PlacedFeet = FVector::ZeroVector;
+	bool bHasPlacedFeet = false;
 	bool bAwaitingGround = false;
+	/** Since when that place has been loaded with no ground under it, or -1. */
+	double PlaceLoadedSince = -1.0;
+	/** Since when it has stood without falling, or -1. */
+	double StandingSince = -1.0;
+	/** Times put back since it stood properly; and no more of that (no ground is coming). */
+	uint8 FallReturns = 0;
+	bool bFallGivenUp = false;
+	/** Ticks since it was put there, up to 2. */
+	uint8 LooksSincePlaced = 0;
+	TWeakObjectPtr<const UPrimitiveComponent> LastGround;
 	FString LastGroundName;
+	/** It's where it was put, now. */
+	void NotePlaced();
+	/** Server, NPCs, each tick: notes where it stands, and puts back one that fell where there's no ground. */
+	void WatchFall(double Now);
 	/** The floor under the feet (from the waist down to a little below them), or false. */
 	bool FindFloorUnderFeet(FVector& OutFloor) const;
 	/** Hung in a fall without moving for a second: set down on the floor under it, walking. */
@@ -2076,6 +2147,13 @@ private:
 	/** First-person camera: the head's position in the actor's frame, smoothed (see CalcCamera). */
 	FVector SmoothedHead = FVector::ZeroVector;
 	bool bHeadTracked = false;
+	/** How far (cm) the first-person view is raised to be over the water, floating (CESwim::EyeLift, eased; under 0: not in
+	 *  first person, so at once when it is). The view only. */
+	float WaterEyeLift = 0.f;
+	/** The first-person eye's jumps coming out of the water (CESwim::EyeJump): what's left of them to ease in (cm), its
+	 *  height last frame before that, and how much longer (s) they're looked for. */
+	double EyeStep = 0.0, EyeLastZ = 0.0;
+	float EyeStepFor = 0.f;
 	/** 0 standing, 1 on the move: how loosely the first-person view follows the body's head. */
 	float HeadMovingBlend = 0.f;
 	/** The first-person arms' walk/run phase: the body's, but never jumping when the body changes clips. */
@@ -2128,6 +2206,10 @@ private:
 	/** Sets the walking speed for a gait (and the sneaking speed), SpeedMult applied. */
 	void SetGait(bool bSprint);
 	bool bSprintGait = false;
+	/** Server: the action points a remote player can have left for sprinting (unset: all). */
+	TOptional<float> HostSprintPoints;
+	double SprintCountedAt = -1.0;
+	bool bSprintRefused = false;
 	/** The SpeedMult actor value (100: as the movement type says), worked out by the server and sent to all. The game
 	 *  applies it to walking, running and sneaking, but in third person not to sprinting; 3rd Person Behavior Fixes
 	 *  (SprintSpeedController.dll) applies it there too. */
@@ -2290,8 +2372,29 @@ private:
 	 * character controller does: towards the walking speed, up to a force limit (heavy things barely move).
 	 */
 	void PushBodies(float DeltaSeconds);
-	/** Enters or leaves the water volume from the water surface at the character's position. */
+	/** Each tick: what being in water does besides moving (splashes, the water's spell); a proxy's water volume. */
 	void UpdateWater();
+	/** Finds the water over the character, for its movement component. */
+	void FindWaterNow();
+	void SetInWaterVolume(bool bIn);
+	/** The touching spell of the water it's in, and the frame that was last looked for. */
+	FFormKey WaterContactSpell;
+	uint64 WaterFoundFrame = 0;
+	/** The highest water surface above a point, in the area (slot) the point is in. */
+	bool FindWaterOver(const FVector& Point, double& OutSurface, const struct FWaterType*& OutType) const;
+	/** A point in water put on the bed under it, where the game's navmesh runs; any other as it is. */
+	FVector OnWaterBed(const FVector& Point) const;
+	/** Swimming straight there over the water, nothing in the way (water the navmesh doesn't cover). */
+	bool IsClearSwimTo(const FVector& Feet) const;
+	/** The body's race, as it is in water: each time the body is built, or sooner if it's in water by then. */
+	void ReadRaceInWater();
+	void SetRaceInWater(uint32 RaceFlags, bool bRaceFlies);
+	/** Unset until the race is known (an NPC walks the bed until then). */
+	TOptional<bool> RaceStaysUp;
+	/** When a swimming (or landed) NPC's graph is next checked to be in its swim state (or out of it). */
+	float SwimCheck = 0.f;
+	/** How much longer a landed one's is checked. */
+	float SwamFor = 0.f;
 	/**
 	 * Snow on this character (its own, not the ground's): gathers while snow falls on it, most standing still, shaken
 	 * off by moving, melting under cover or once the snow stops. Shown through its meshes' custom primitive data 0
@@ -2312,7 +2415,8 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<class APhysicsVolume> WaterVolume;
-	TWeakObjectPtr<class ACEExteriorActor> Exterior;
+	/** The worldspace it's in (FindWaterOver keeps it). */
+	mutable TWeakObjectPtr<const class ACEExteriorActor> Exterior;
 
 	/** +1 / -1 / 0 from two keys held on the controlling player's keyboard. */
 	float KeyAxis(const FKey& Positive, const FKey& Negative) const;

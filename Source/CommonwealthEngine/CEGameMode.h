@@ -7,6 +7,7 @@
 #include "CESim/Protocol.h"
 #include "CESim/SimServer.h"
 #include "CEData/RenderRecords.h"
+#include "CEPlacedActors.h"
 #include "CESaveGame.h"
 #include "CEGameMode.generated.h"
 
@@ -91,6 +92,31 @@ private:
 	/** Server: characters for the loaded cells' placed actors (spawned as cells load, removed as they unload). */
 	void TickActors();
 	TMap<FFormKey, TWeakObjectPtr<class ACECharacter>> PlacedCharacters;
+	/** Where each of them last stood outside (TickActors). */
+	TMap<FFormKey, CEPlacedActors::FStanding> PlacedStandings;
+	/** The players' companions, to undo what following did to their placements once they're dismissed. */
+	TMap<FFormKey, CEPlacedActors::FFollowing> Following;
+	/** Living, with no character, keeping a place that isn't theirs for good: let go of only for the limit, or as a save
+	 *  had them. Until the ground there is gone and not coming (CEPlacedActors::KeepsWaiting). */
+	TSet<FFormKey> Waiting;
+	/** Dismissed companions who haven't gone yet. */
+	TMap<FFormKey, CEPlacedActors::FReturning> Returning;
+	/** Where the characters of actors scripts made are (they have no home cell to say). */
+	TMap<FFormKey, CEPlacedActors::FMadeHere> MadeHere;
+	/** Placed actors scripts have put somewhere (refreshed as their number changes, and now and then). */
+	TArray<FFormKey> MovedActors;
+	int32 MovedCount = -1;
+	double NextMovedLook = 0.0;
+	/** Follows who joins and leaves the players' side. */
+	void TickFollowing();
+	/** The loaded cell or the exterior square's cell at an Unreal position (null: none). */
+	FFormKey CellUnder(const FVector& At) const;
+	/** The cell a character stands in, though everyone may have left there this frame. */
+	FFormKey CellStoodIn(const FFormKey& Reference, const class ACECharacter& Body) const;
+	/** Has the place it stands in gone (CEPlacedActors::IsStranded)? */
+	bool IsStranded(const FFormKey& Reference, const class ACECharacter& Body, const TSet<FFormKey>& LoadedCells) const;
+	/** Notes a character's place as where it is now. */
+	void PlaceHere(const FFormKey& Reference, const class ACECharacter& Body);
 
 	/** Server: every character in this world by its placed reference (GetActorReference; players and other
 	 *  characters without one under the null key), so scripts' lookups cost one map lookup instead of a walk over all

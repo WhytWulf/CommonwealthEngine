@@ -456,6 +456,20 @@ void UCEScriptSubsystem::OnCellLoaded(ACECellActor* Cell)
 		(FPlatformTime::Seconds() - Start) * 1000.0);
 }
 
+bool UCEScriptSubsystem::GetMovedActors(TArray<FFormKey>& Out, int32& Count, bool bAnyway) const
+{
+	const int32 Num = State ? State->Moved.Num() : 0;
+	if (Num == Count && !bAnyway) return false;
+	Count = Num;
+	Out.Reset();
+	if (!State) return true;
+	for (const TPair<FFormKey, FPlacement>& Moved : State->Moved)
+	{
+		if (FormType(Moved.Key) == CEData::MakeTag("ACHR") && !IsPlayerReference(Moved.Key)) Out.Add(Moved.Key);
+	}
+	return true;
+}
+
 namespace
 {
 	/** The trigger box of a model (mesh space, game units; see CEScriptTrigger::BoxOfModel), cached by model path. */

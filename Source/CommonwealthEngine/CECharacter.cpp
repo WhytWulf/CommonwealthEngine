@@ -41,6 +41,8 @@
 #include "CEData/NifFile.h"
 #include "CEData/RenderRecords.h"
 #include "CEGrab.h"
+#include "CESwimming.h"
+#include "CEPlacedActors.h"
 #include "Engine/OverlapResult.h"
 #include "HAL/IConsoleManager.h"
 #include "CEData/ActorRecords.h"
@@ -194,12 +196,9 @@ namespace
 	constexpr float SneakSpeed = 293.f;  // the game's sneaking run
 	constexpr float FlySpeed = 900.f;
 	constexpr float FlySprintSpeed = 2400.f;
-	// Swimming: slower than walking; buoyant enough to float with the eyes just above the surface.
+	// Swimming: slower than walking (how deep one floats and when one swims: CESwim).
 	constexpr float SwimSpeed = 260.f;
 	constexpr float SwimSprintSpeed = 400.f;
-	constexpr float Buoyancy = 1.3f; // floats at ~77% under: eyes ~30 cm above the water
-	// Swim once this much of the body is under (wading below that).
-	constexpr float SwimImmersion = 0.62f;
 
 	/** A movement type (MOVT): its graph variable (iState_<MNAM>) and forward walk / run / sprint speeds, cm/s. */
 	struct FCEMoveType
@@ -256,7 +255,7 @@ ACECharacter::ACECharacter(const FObjectInitializer& ObjectInitializer)
 	Move->JumpZVelocity = 480.f;
 	Move->AirControl = 0.3f;
 	Move->MaxSwimSpeed = SwimSpeed;
-	Move->Buoyancy = Buoyancy;
+	CastChecked<UCECharacterMovement>(Move)->SetFloatImmersion(CESwim::PersonFloat);
 	Move->GetNavAgentPropertiesRef().bCanSwim = true;
 	Move->BrakingDecelerationSwimming = 150.f; // low, or it cancels the buoyancy when no key is held
 	// Sneaking is Unreal's crouch (replicated, predicted) with the capsule left as it is: the graph's sneak pose
@@ -510,6 +509,7 @@ void ACECharacter::Tick(float DeltaSeconds)
 	const double Now = GetWorld()->GetTimeSeconds();
 	if (HasAuthority())
 	{
+		if (IsNpc() && !bDead) WatchFall(Now); // (fighting or not)
 		// NAF scene actors are held by their scene: no fighting or wandering off.
 		if (bOnFire) TickBurning(Now);
 		if (!IsNpc() && !bDead) TickRadiation();
@@ -902,6 +902,7 @@ void ACECharacter::CalcCameraView(float DeltaTime, FMinimalViewInfo& OutResult)
 	static const FName HeadBone(TEXT("Head"));
 	const bool bHeadView = Distance <= 0.f && CVarHeadCamera.GetValueOnGameThread() && GetMesh()->GetSkeletalMeshAsset() && GetMesh()->GetBoneIndex(HeadBone) != INDEX_NONE;
 	if (!bHeadView && bFirstPersonShown) ShowFirstPerson(false);
+	if (!bHeadView) WaterEyeLift = -1.f;
 	if (bHeadView)
 	{
 		// The view hangs from the body's head, and the body is hidden from its owner: an unrendered mesh's bones are
@@ -918,6 +919,7 @@ void ACECharacter::CalcCameraView(float DeltaTime, FMinimalViewInfo& OutResult)
 		// The head through the mesh's own space, not the world: the pose can be a frame older than the actor's
 		// position, and a world-space bone would then lag behind by speed x frame time (into the neck when moving).
 		const FVector Head = GetMesh()->GetRelativeTransform().TransformPosition(GetMesh()->GetSocketTransform(HeadBone, RTS_Component).GetLocation());
+		const bool bViewStarts = !bHeadTracked || WaterEyeLift < 0.f;
 		if (!bHeadTracked || DeltaTime <= 0.f)
 		{
 			SmoothedHead = Head;
@@ -1001,6 +1003,35 @@ void ACECharacter::CalcCameraView(float DeltaTime, FMinimalViewInfo& OutResult)
 			if (FrontBones.Num() && Want > Ahead) EyeAt += Forward * (Want - Ahead) * Down;
 		}
 		OutResult.Location = Frame.TransformPosition(EyeAt);
+		{
+			// Floating, over the water: the swim pose holds the head low, and the view filled with the water's fog.
+			const UCECharacterMovement* Move = CastChecked<UCECharacterMovement>(GetCharacterMovement());
+			float Lift = 0.f;
+			if (!bDead && Move->IsSwimming() && Move->WaterSurfaceZ.IsSet())
+			{
+				const double Half = GetCapsuleComponent()->GetScaledCapsuleHalfHeight(), Surface = Move->WaterSurfaceZ.GetValue();
+				Lift = float(CESwim::EyeLift(Surface, OutResult.Location.Z, GetActorLocation().Z - Half, CESwim::FloatingFeet(Surface, 2.0 * Half, Move->GetFloatImmersion())));
+			}
+			WaterEyeLift = bViewStarts ? Lift : FMath::FInterpTo(WaterEyeLift, Lift, DeltaTime, 6.f);
+			OutResult.Location.Z += WaterEyeLift;
+			// Swimming, and just out of it: up a bank the body rises in steps as the swim pose lets go of the head, and the
+			// view jumped with each. Eased in instead.
+			EyeStepFor = Move->IsSwimming() || Move->IsClimbing() ? 1.5f : FMath::Max(0.f, EyeStepFor - DeltaTime);
+			if (bViewStarts) EyeStep = 0.0;
+			else
+			{
+				if (EyeStepFor > 0.f) EyeStep = FMath::Clamp(EyeStep - CESwim::EyeJump(OutResult.Location.Z - EyeLastZ, GetVelocity().Z * DeltaTime), -60.0, 60.0);
+				EyeStep *= FMath::Exp(-DeltaTime * 8.0);
+			}
+			EyeLastZ = OutResult.Location.Z;
+			OutResult.Location.Z += EyeStep;
+			// The body its owner sees goes up with the eye, which would else look down into the open neck.
+			if (USkeletalMeshComponent* Owned = OwnerBodyParts.Num() ? OwnerBodyParts[0].Get() : nullptr)
+			{
+				const FVector Raised = GetMesh()->GetComponentTransform().InverseTransformVector(FVector(0.0, 0.0, WaterEyeLift + EyeStep));
+				if (!Owned->GetRelativeLocation().Equals(Raised, 0.01)) Owned->SetRelativeLocation(Raised);
+			}
+		}
 		// The game's first person: its arms (and weapon) at the eye with their own field of view.
 		const bool bArms = !bPortrait && !bDead && !bRagdoll && !bGettingUp && IsLocallyControlled() && FirstPersonParts.Num() > 0 && CVarFirstPersonArms.GetValueOnGameThread();
 		if (bArms != bFirstPersonShown) ShowFirstPerson(bArms);
@@ -2928,11 +2959,30 @@ void ACECharacter::UpdateBehavior(UCEAnimInstance& Anim, float DeltaSeconds)
 		// Into the water: the movement-type graph's swim state (weapon holstered); out: back to the stance's graph.
 		*ActiveFolders = bSwimming ? SwimFolders : StanceFolders;
 		B.SetSwapGraph(bSwimming ? SwimSubgraph : StanceSubgraph);
-		B.SendEvent(bSwimming ? TEXT("g_SwimStart_MT") : TEXT("SwimStop"));
+		// (Creatures' graphs, a dog's: SwimStart.)
+		const FName SwimStart = CESwim::StartEvent([&B](FName Event) { return B.KnowsEvent(Event); });
+		if (!bSwimming) B.SendEvent(TEXT("SwimStop"));
+		else if (!SwimStart.IsNone()) B.SendEvent(SwimStart);
+		SwimCheck = 0.75f;
+		SwamFor = 5.f;
 		// The movement-type graph's swim state has no way out on SwimStop: the game re-evaluates the graph after it,
 		// back to the base state. Without this, unarmed (the swim graph is the stance's own) it swam on dry land.
 		if (!bSwimming) B.SendEvent(TEXT("g_archetypeBaseStateStart"));
 		if (!bSwimming && bRelaxedFists) B.SendEvent(TEXT("g_archetypeRelaxedStateStartInstant"));
+	}
+	else if (IsNpc() && (bSwimming || (SwamFor -= DeltaSeconds) > 0.f) && !bIdleActive && FurnitureState == EFurnitureState::None && (SwimCheck -= DeltaSeconds) <= 0.f)
+	{
+		// Sent while the graph was busy (an idle, a blow): the dog stood in the water, or swam on dry land. Told again
+		// while it would take it.
+		SwimCheck = 0.5f;
+		const FString Playing = B.GetActiveAnimation();
+		const bool bShown = CESwim::IsSwimState(B.DescribeActive());
+		if (bSwimming || bShown) SwamFor = 5.f; // (on land, until it's been out of it a while)
+		FName Again;
+		if (bSwimming && !bShown) Again = CESwim::StartEvent([&B](FName Event) { return B.KnowsEvent(Event); });
+		else if (!bSwimming && bShown) Again = B.WouldAnswer(TEXT("SwimStop")) ? TEXT("SwimStop") : TEXT("g_archetypeBaseStateStart"); // (people's: as above)
+		else if (bSwimming && Playing.Contains(TEXT("idle"), ESearchCase::IgnoreCase) == bMoving) Again = bMoving ? TEXT("moveStart") : TEXT("moveStop");
+		if (!Again.IsNone() && B.WouldAnswer(Again)) B.SendEvent(Again);
 	}
 	if (bFalling != bBehaviorFalling)
 	{
@@ -3603,6 +3653,7 @@ void ACECharacter::BuildBody()
 	Cache->LoadActorModels(Paths, Stats);
 	Lap(TEXT("models"));
 	FitCapsuleToSkeleton(Look.Skeleton, Look.bFlies);
+	ReadRaceInWater();
 	// A robot's parts, snapped together (on a skeleton of their own; animation still goes by BodySkeleton's bones).
 	Look.Skeleton = Cache->AssembleActorParts(Look.Skeleton, Look.Body);
 	bFlies = Look.bFlies;
@@ -5084,6 +5135,8 @@ void ACECharacter::ApplyMovementState(int32 State, const FCEBehaviorRuntime* Gra
 			RunCm = Type->Run;
 			SprintCm = FMath::Max(Type->Sprint, Type->Run);
 			WalkCm = Type->Walk > 10.f ? FMath::Min(Type->Walk, Type->Run) : DefaultWalkCm;
+			// (PaceInput is a share of the run: swimming, of the swimming type's.)
+			if (IsNpc() && Move->IsSwimming()) Move->MaxSwimSpeed = Type->Run;
 		}
 	}
 	else
@@ -5142,6 +5195,12 @@ void ACECharacter::SetSprint(bool bOn)
 {
 	UCharacterMovementComponent* Move = GetCharacterMovement();
 	if (bOn && Move->bWantsToCrouch) UnCrouch(); // sprinting stands up, as in the game
+	ApplySprint(bOn); // (the host's copy: by the moves' flags)
+}
+
+void ACECharacter::ApplySprint(bool bOn)
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
 	SetGait(bOn);
 	Move->MaxFlySpeed = bOn ? FlySprintSpeed : FlySpeed;
 	Move->MaxSwimSpeed = bOn ? SwimSprintSpeed : SwimSpeed;
@@ -5160,19 +5219,7 @@ TOptional<double> ACECharacter::WaterSurface(FFormKey* OutContactSpell) const
 	const FVector Feet = GetActorLocation() - FVector(0, 0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight() - 1.0);
 	double Surface = 0.0;
 	const FWaterType* Type = nullptr;
-	bool bFound = false;
-	if (const ACEExteriorActor* World = Exterior.Get())
-	{
-		bFound = World->FindWaterAt(Feet, Surface, Type);
-	}
-	else
-	{
-		for (TActorIterator<ACECellActor> It(GetWorld()); It && !bFound; ++It)
-		{
-			bFound = It->FindWaterAt(Feet, Surface, Type);
-		}
-	}
-	if (!bFound)
+	if (!FindWaterOver(Feet, Surface, Type))
 	{
 		return {};
 	}
@@ -5194,33 +5241,25 @@ TOptional<double> ACECharacter::WaterSurface(FFormKey* OutContactSpell) const
 void ACECharacter::UpdateWater()
 {
 	UCECharacterMovement* Move = Cast<UCECharacterMovement>(GetCharacterMovement());
-	UCapsuleComponent* Capsule = GetCapsuleComponent();
-	if (!Move || !Capsule || !GetWorld())
+	if (!Move || !GetWorld())
 	{
 		return;
 	}
-	if (!Exterior.IsValid())
-	{
-		for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It)
-		{
-			Exterior = *It;
-			break;
-		}
-	}
-	FFormKey ContactSpell;
-	const TOptional<double> Surface = bNoClip ? TOptional<double>() : WaterSurface(&ContactSpell);
-	const double Feet = GetActorLocation().Z - Capsule->GetScaledCapsuleHalfHeight();
-	const float Height = 2.f * Capsule->GetScaledCapsuleHalfHeight();
-	Move->WaterImmersion = Surface.IsSet() ? FMath::Clamp(float((Surface.GetValue() - Feet) / Height), 0.f, 1.f) : 0.f;
+	// Its moves find the water (UpdateWaterForMove); looked for here when it has made none lately.
+	if (GFrameCounter > WaterFoundFrame + 1) FindWaterNow();
+	else Move->WaterImmersion = Move->ImmersionDepth();
+	// Another machine's character swims when the host says so.
+	if (GetLocalRole() == ROLE_SimulatedProxy) SetInWaterVolume(Move->IsSwimming());
+	const TOptional<double> Surface = Move->WaterSurfaceZ;
 	// In it (wading or swimming): the water's touching spell, once a second (the game's dirty water: rads, by the
 	// spell's own conditions). Server only; the dead feel nothing.
-	if (HasAuthority() && Move->WaterImmersion > 0.f && !ContactSpell.IsNull() && !bDead && CVarWaterContact.GetValueOnGameThread())
+	if (HasAuthority() && Move->WaterImmersion > 0.f && !WaterContactSpell.IsNull() && !bDead && CVarWaterContact.GetValueOnGameThread())
 	{
 		const double Now = GetWorld()->GetTimeSeconds();
 		if (Now >= NextWaterContact)
 		{
 			NextWaterContact = Now + 1.0;
-			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->CastSpell(ContactSpell, FFormKey(), GetScriptReference());
+			if (UCEScriptSubsystem* Scripts = GetWorld()->GetSubsystem<UCEScriptSubsystem>()) Scripts->CastSpell(WaterContactSpell, FFormKey(), GetScriptReference());
 		}
 	}
 	if (Surface.IsSet() && Move->WaterImmersion > 0.f && Move->WaterImmersion < 0.9f)
@@ -5235,32 +5274,6 @@ void ACECharacter::UpdateWater()
 		}
 	}
 	LastImmersion = Move->WaterImmersion;
-	// Into the water volume once deep enough to swim, out of it when the body is mostly clear (hysteresis, so floating
-	// at the surface doesn't flicker between swimming and falling).
-	const bool bWasIn = Capsule->GetPhysicsVolume() == WaterVolume && WaterVolume;
-	const bool bIn = bWasIn ? Move->WaterImmersion > 0.3f : Move->WaterImmersion > SwimImmersion;
-	if (bIn == bWasIn)
-	{
-		return;
-	}
-	if (bIn && !WaterVolume)
-	{
-		FActorSpawnParameters Params;
-		Params.ObjectFlags |= RF_Transient;
-		WaterVolume = GetWorld()->SpawnActor<APhysicsVolume>(Params);
-		if (WaterVolume)
-		{
-			WaterVolume->bWaterVolume = true;
-			WaterVolume->FluidFriction = 0.3f;
-			WaterVolume->TerminalVelocity = 400.f;
-			WaterVolume->SetReplicates(false);
-		}
-	}
-	UE_LOG(LogCEWorld, Log, TEXT("%s %s the water at %s (immersion %.2f%s)"), *GetName(), bIn ? TEXT("enters") : TEXT("leaves"),
-		*GetActorLocation().ToCompactString(), Move->WaterImmersion, Surface.IsSet() ? *FString::Printf(TEXT(", surface %.0f"), Surface.GetValue()) : TEXT(""));
-	// The movement component follows overlapping volumes by default; we decide instead.
-	Capsule->SetShouldUpdatePhysicsVolume(false);
-	Capsule->SetPhysicsVolume(bIn && WaterVolume ? WaterVolume.Get() : GetWorld()->GetDefaultPhysicsVolume(), true);
 }
 
 void ACECharacter::SetNoClip(bool bOn)
@@ -5279,6 +5292,7 @@ void ACECharacter::PlaceFeetAt(const FVector& Floor)
 {
 	// A little above the floor so the capsule never starts embedded in it.
 	SetActorLocation(Floor + FVector(0, 0, GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight() + 2.f), false, nullptr, ETeleportType::TeleportPhysics);
+	NotePlaced();
 }
 
 void ACECharacter::FitCapsuleToSkeleton(const FString& Skeleton, bool bFlying)
@@ -5509,8 +5523,15 @@ bool ACECharacter::PlanRoute(const FVector& Feet, TArray<FVector>& OutPath)
 	const double HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
 	const FVector From = GetActorLocation();
 	OutPath.Reset();
-	if (!FindNavPath(From - FVector(0.0, 0.0, HalfHeight), Feet, OutPath))
+	// The game's navmesh crosses water along its bed: swimmers (and spots at the surface) are looked up under where
+	// they float, or there was no route to or from deep water and followers stopped in it.
+	if (!FindNavPath(OnWaterBed(From - FVector(0.0, 0.0, HalfHeight)), OnWaterBed(Feet), OutPath))
 	{
+		if (IsClearSwimTo(Feet))
+		{
+			OutPath = { Feet };
+			return true;
+		}
 		bool bHasNav = false;
 		for (TActorIterator<ACECellActor> It(GetWorld()); It && !bHasNav; ++It) bHasNav = It->GetNavigation() && It->GetNavigation()->NumTriangles() > 0;
 		const FVector To = Feet + FVector(0.0, 0.0, HalfHeight + 10.0);
@@ -5684,72 +5705,170 @@ bool ACECharacter::FindFloorUnderFeet(FVector& OutFloor) const
 	return true;
 }
 
-void ACECharacter::UnstickFall(double Now)
+void ACECharacter::NotePlaced()
 {
+	const UCapsuleComponent* Capsule = GetCapsuleComponent();
+	PlacedFeet = GetActorLocation() - FVector(0.0, 0.0, Capsule ? Capsule->GetScaledCapsuleHalfHeight() : 0.f);
+	bHasPlacedFeet = true;
+	bHasGrounded = false;
+	LooksSincePlaced = 0;
+	StandingSince = -1.0;
+	FallReturns = 0;
+	bFallGivenUp = false;
+	if (!bAwaitingGround) return;
+	// Moved while it was held: let go of there.
+	bAwaitingGround = false;
+	if (!bDead && GetCharacterMovement()->MovementMode == MOVE_None) GetCharacterMovement()->SetMovementMode(MOVE_Falling);
+}
+
+void ACECharacter::TeleportSucceeded(bool bIsATest)
+{
+	Super::TeleportSucceeded(bIsATest);
+	if (!bIsATest) NotePlaced();
+}
+
+FVector ACECharacter::GetFeetToKeep() const
+{
+	const FVector Feet = GetActorLocation() - FVector(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	return IsNpc() && bHasPlacedFeet ? CEPlacedActors::FeetToKeep(bHasGrounded, PlacedFeet, Feet) : Feet;
+}
+
+void ACECharacter::RestoreDeadAt(const FVector& Feet)
+{
+	const FVector Half(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	SetActorLocation(Feet + Half, false, nullptr, ETeleportType::TeleportPhysics);
+	FVector Floor;
+	const double Z = CEPlacedActors::FeetOfDead(Feet.Z, FindFloorUnderFeet(Floor) ? TOptional<double>(Floor.Z) : TOptional<double>());
+	if (Z != Feet.Z) SetActorLocation(FVector(Feet.X, Feet.Y, Z) + Half, false, nullptr, ETeleportType::TeleportPhysics);
+	NotePlaced();
+}
+
+void ACECharacter::WatchFall(double Now)
+{
+	using CEPlacedActors::EFall;
 	UCharacterMovementComponent* Move = GetCharacterMovement();
-	if (Move->IsMovingOnGround())
+	if (bKnockedDown || bGettingUp) return; // (limp: its body falls, not this)
+	const FVector Half(0.0, 0.0, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	if (bAwaitingGround && Move->MovementMode != MOVE_None) bAwaitingGround = false; // (something else has it moving)
+	if (LooksSincePlaced < 2) ++LooksSincePlaced;
+	const bool bCarried = NafPart.bActive || FurnitureState != EFurnitureState::None;
+	if (bCarried || Activity == EActivity::Fly || (!Move->IsFalling() && !Move->IsMovingOnGround() && !bAwaitingGround))
 	{
+		// Seated, in a scene, in flight, in the water or held still: a fall would start from here.
+		PlacedFeet = GetActorLocation() - Half;
+		bHasPlacedFeet = true;
+		if (!CEPlacedActors::KeepsLastFloor(bCarried, FVector::Dist(GetActorLocation(), LastGroundedAt))) bHasGrounded = false;
+		bAwaitingGround = false;
+		StandingSince = -1.0;
+		return;
+	}
+	if (!Move->IsMovingOnGround()) StandingSince = -1.0;
+	else
+	{
+		// (Only once it has moved since it was put there: it's walking before it has looked for a floor.)
+		if (LooksSincePlaced < 2 || !Move->CurrentFloor.IsWalkableFloor()) return;
 		LastGroundedAt = GetActorLocation();
 		bHasGrounded = true;
-		const UPrimitiveComponent* On = Move->CurrentFloor.HitResult.GetComponent();
-		LastGroundName = On ? FString::Printf(TEXT("%s.%s"), *GetNameSafe(On->GetOwner()), *On->GetName()) : TEXT("?");
-	}
-	// Never stood yet and dropping through where the ground isn't built (the vault gate's soldiers after a load fell
-	// for ever): back where it started, held there until something is under it.
-	if (bAwaitingGround)
-	{
-		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEAwaitGround), false, this);
-		FHitResult Below;
-		if (GetWorld()->LineTraceSingleByChannel(Below, GetActorLocation(), GetActorLocation() - FVector(0.0, 0.0, 20000.0), ECC_Visibility, Params))
+		if (StandingSince < 0.0) StandingSince = Now;
+		if (CEPlacedActors::HasSettled(Now - StandingSince))
 		{
-			bAwaitingGround = false;
-			Move->SetMovementMode(MOVE_Falling);
-			UE_LOG(LogCEWorld, Log, TEXT("Body %s (%s): ground under it now"), *GetName(), *ActorReference.ToKey().ToString());
+			FallReturns = 0;
+			bFallGivenUp = false;
+		}
+		const UPrimitiveComponent* On = Move->CurrentFloor.HitResult.GetComponent();
+		if (On != LastGround.Get())
+		{
+			LastGround = On;
+			LastGroundName = On ? FString::Printf(TEXT("%s.%s"), *GetNameSafe(On->GetOwner()), *On->GetName()) : TEXT("?");
 		}
 		return;
 	}
-	if (!bHasGrounded && Move->IsFalling() && FurnitureState == EFurnitureState::None && Activity != EActivity::Fly)
-	{
-		// (Moved since, by a script: from there.)
-		if (!bHasSpawnFallFrom || FVector::DistSquared2D(GetActorLocation(), SpawnFallFrom) > 100.0 * 100.0)
-		{
-			SpawnFallFrom = GetActorLocation();
-			bHasSpawnFallFrom = true;
-		}
-		else if (GetActorLocation().Z < SpawnFallFrom.Z - 500.0)
-		{
-			FCollisionQueryParams Params(SCENE_QUERY_STAT(CEFellThrough), false, this);
-			FHitResult Below;
-			if (!GetWorld()->LineTraceSingleByChannel(Below, GetActorLocation(), GetActorLocation() - FVector(0.0, 0.0, 20000.0), ECC_Visibility, Params))
-			{
-				UE_LOG(LogCEWorld, Log, TEXT("Body %s (%s): fell before ever standing; held where it started (%s) until there's ground"), *GetName(),
-					*ActorReference.ToKey().ToString(), *SpawnFallFrom.ToCompactString());
-				SetActorLocation(SpawnFallFrom, false, nullptr, ETeleportType::TeleportPhysics);
-				Move->StopMovementImmediately();
-				Move->SetMovementMode(MOVE_None);
-				bAwaitingGround = true;
-				return;
-			}
-		}
-	}
-	// Through the world (out of furniture a little under the floor, the floor's collision not there yet): back where it
-	// last stood, once it's well below that with nothing under it.
-	if (Move->IsFalling() && bHasGrounded && FurnitureState == EFurnitureState::None && Activity != EActivity::Fly
-		&& GetActorLocation().Z < LastGroundedAt.Z - 500.0)
+	if (!bHasPlacedFeet) NotePlaced();
+	auto IsGroundBelow = [this](const FVector& At)
 	{
 		FCollisionQueryParams Params(SCENE_QUERY_STAT(CEFellThrough), false, this);
 		FHitResult Below;
-		if (!GetWorld()->LineTraceSingleByChannel(Below, GetActorLocation(), GetActorLocation() - FVector(0.0, 0.0, 20000.0), ECC_Visibility, Params))
+		// (Further than any drop there is: nothing is under the ground.)
+		return GetWorld()->LineTraceSingleByChannel(Below, At, At - FVector(0.0, 0.0, 100000.0), ECC_Visibility, Params);
+	};
+	// Indoors it's all there. Outside, a cell that failed counts as loaded too.
+	auto IsPlaceLoaded = [this](const FVector& At)
+	{
+		const int32 Slot = CEWorld::AreaSlotAt(At);
+		for (TActorIterator<ACEExteriorActor> It(GetWorld()); It; ++It)
 		{
-			UE_LOG(LogCEWorld, Log, TEXT("Body %s (%s): fell through the world; back where it last stood (%s, on %s)"), *GetName(), *ActorReference.ToKey().ToString(),
-				*LastGroundedAt.ToCompactString(), *LastGroundName);
-			SetActorLocation(LastGroundedAt + FVector(0.0, 0.0, 2.0), false, nullptr, ETeleportType::TeleportPhysics);
-			Move->StopMovementImmediately();
-			Move->SetMovementMode(MOVE_Walking);
-			StuckFallingSince = -1.0;
+			if (It->GetAreaSlot() == Slot && !It->GetWorldSpace().IsNull()) return It->IsLoadedAround(At);
+		}
+		return true;
+	};
+	const FVector Place = PlacedFeet + Half;
+	if (bAwaitingGround)
+	{
+		const bool bLoaded = IsPlaceLoaded(Place);
+		if (!bLoaded) PlaceLoadedSince = -1.0;
+		else if (PlaceLoadedSince < 0.0) PlaceLoadedSince = Now;
+		const EFall Next = CEPlacedActors::WhileHeld(bLoaded, bLoaded && IsGroundBelow(Place), bLoaded ? Now - PlaceLoadedSince : 0.0);
+		if (Next == EFall::Hold) return;
+		bAwaitingGround = false;
+		bFallGivenUp = Next == EFall::GiveUp;
+		Move->SetMovementMode(MOVE_Falling);
+		UE_LOG(LogCEWorld, Log, TEXT("Body %s (%s): %s"), *GetName(), *ActorReference.ToKey().ToString(),
+			bFallGivenUp ? TEXT("no ground came under it; let go of") : TEXT("ground under it now"));
+		return;
+	}
+	if (!Move->IsFalling() || bFallGivenUp) return;
+	if (!bHasGrounded)
+	{
+		// Never stood since it was put there and dropping through where the ground isn't built (the vault gate's
+		// soldiers after a load fell for ever): back there, held if need be until something is under it.
+		const double Dropped = Place.Z - GetActorLocation().Z;
+		if (Dropped < CEPlacedActors::LongFall || IsGroundBelow(GetActorLocation())) return;
+		const bool bLoaded = IsPlaceLoaded(Place);
+		const EFall Next = CEPlacedActors::FallenFrom(Dropped, false, bLoaded, bLoaded && IsGroundBelow(Place), FallReturns);
+		if (Next == EFall::GiveUp) bFallGivenUp = true;
+		UE_LOG(LogCEWorld, Log, TEXT("Body %s (%s): fell before ever standing; %s (%s)"), *GetName(), *ActorReference.ToKey().ToString(),
+			Next == EFall::Hold ? TEXT("held where it started until there's ground") : Next == EFall::Return ? TEXT("back where it started") : TEXT("let go of"),
+			*Place.ToCompactString());
+		if (Next != EFall::Hold && Next != EFall::Return) return;
+		++FallReturns;
+		SetActorLocation(Place, false, nullptr, ETeleportType::TeleportPhysics);
+		Move->StopMovementImmediately();
+		StuckFallingSince = -1.0;
+		if (Next == EFall::Return) return;
+		Move->SetMovementMode(MOVE_None);
+		bAwaitingGround = true;
+		PlaceLoadedSince = -1.0;
+		return;
+	}
+	// Through the world (out of furniture a little under the floor, the floor's collision not there yet): back where it
+	// last stood, once it's well below that with nothing under it.
+	if (GetActorLocation().Z < LastGroundedAt.Z - CEPlacedActors::LongFall && !IsGroundBelow(GetActorLocation()))
+	{
+		// (Tries are counted once it's loaded there: until then the floor may still be coming.)
+		const bool bLoaded = IsPlaceLoaded(LastGroundedAt);
+		if (CEPlacedActors::FallenFrom(LastGroundedAt.Z - GetActorLocation().Z, false, bLoaded, true, bLoaded ? FallReturns : 0) == EFall::GiveUp)
+		{
+			// Remembered and saved where it last stood, for all that.
+			bFallGivenUp = true;
+			bHasGrounded = false;
+			PlacedFeet = LastGroundedAt - Half;
+			UE_LOG(LogCEWorld, Log, TEXT("Body %s (%s): the floor it last stood on doesn't hold it; let go of (%s)"), *GetName(), *ActorReference.ToKey().ToString(),
+				*LastGroundedAt.ToCompactString());
 			return;
 		}
+		if (bLoaded) ++FallReturns;
+		UE_LOG(LogCEWorld, Log, TEXT("Body %s (%s): fell through the world; back where it last stood (%s, on %s)"), *GetName(), *ActorReference.ToKey().ToString(),
+			*LastGroundedAt.ToCompactString(), *LastGroundName);
+		SetActorLocation(LastGroundedAt + FVector(0.0, 0.0, 2.0), false, nullptr, ETeleportType::TeleportPhysics);
+		Move->StopMovementImmediately();
+		Move->SetMovementMode(MOVE_Walking);
+		StuckFallingSince = -1.0;
 	}
+}
+
+void ACECharacter::UnstickFall(double Now)
+{
+	UCharacterMovementComponent* Move = GetCharacterMovement();
 	// (Its velocity may say it falls fast: what counts is that it goes nowhere.)
 	if (!Move->IsFalling() || FurnitureState != EFurnitureState::None || Activity == EActivity::Fly
 		|| (StuckFallingSince >= 0.0 && FVector::DistSquared(GetActorLocation(), StuckFallingAt) > 4.0))
